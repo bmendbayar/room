@@ -1,0 +1,105 @@
+package postgres
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"room/internal/messaging/domain"
+)
+
+type Repository struct{ pool *pgxpool.Pool }
+
+func New(pool *pgxpool.Pool) *Repository { return &Repository{pool} }
+
+var _ domain.Repository = (*Repository)(nil)
+
+func (r *Repository) CreateRoom(ctx context.Context, room *domain.Room) error {
+	err := r.pool.
+		QueryRow(ctx, `INSERT INTO rooms (name) VALUES ($1) RETURNING id`, room.Name).
+		Scan(&room.ID)
+	if err != nil {
+		return fmt.Errorf("create room: %w", err)
+	}
+	return nil
+}
+
+func (r *Repository) Room(ctx context.Context, id domain.RoomID) (*domain.Room, error) {
+	room := &domain.Room{ID: id}
+	err := r.pool.
+		QueryRow(ctx, `SELECT name FROM rooms WHERE id = $1`, id).
+		Scan(&room.Name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, domain.ErrRoomNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load room: %w", err)
+	}
+
+	rows, err := r.pool.
+		Query(ctx, `SELECT user_id FROM room_members WHERE room_id = $1 ORDER BY user_id`, id)
+	if err != nil {
+		return nil, fmt.Errorf("load members: %w", err)
+	}
+	room.Members, err = pgx.CollectRows(rows, pgx.RowTo[domain.UserID])
+	if err != nil {
+		return nil, fmt.Errorf("load members: %w", err)
+	}
+	return room, nil
+}
+
+func (r *Repository) AddMember(
+	ctx context.Context, roomID domain.RoomID, u domain.UserID,
+) error {
+	_, err := r.pool.Exec(ctx,
+		`INSERT INTO room_members (room_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, roomID, u)
+	if err != nil {
+		return fmt.Errorf("add member: %w", err)
+	}
+	return nil
+}
+
+func (r *Repository) RemoveMember(
+	ctx context.Context, roomID domain.RoomID, u domain.UserID,
+) error {
+	_, err := r.pool.Exec(ctx, `DELETE FROM room_members WHERE room_id = $1 AND user_id = $2`, roomID, u)
+	if err != nil {
+		return fmt.Errorf("remove member: %w", err)
+	}
+	return nil
+}
+
+func (r *Repository) AppendMessage(
+	ctx context.Context, m domain.Message,
+) (domain.Message, error) {
+	err := r.pool.QueryRow(ctx,
+		`INSERT INTO messages (room_id, user_id, text, at) VALUES ($1, $2, $3, $4) RETURNING id`,
+		m.RoomID, m.From, m.Text, m.At).Scan(&m.ID)
+	if err != nil {
+		return domain.Message{}, fmt.Errorf("append message: %w", err)
+	}
+	return m, nil
+}
+
+func (r *Repository) Messages(
+	ctx context.Context, roomID domain.RoomID, before domain.MessageID, limit int,
+) ([]domain.Message, error) {
+	if limit <= 0 { // Postgres rejects a negative LIMIT
+		return nil, nil
+	}
+	rows, err := r.pool.Query(ctx,
+		`SELECT id, room_id, user_id, text, at FROM messages
+		 WHERE room_id = $1 AND ($2::bigint = 0 OR id < $2)
+		 ORDER BY id DESC LIMIT $3`, roomID, before, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list messages: %w", err)
+	}
+	msgs, err := pgx.CollectRows(rows, pgx.RowToStructByPos[domain.Message])
+	if err != nil {
+		return nil, fmt.Errorf("list messages: %w", err)
+	}
+	return msgs, nil
+}

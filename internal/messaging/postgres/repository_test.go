@@ -1,0 +1,199 @@
+package postgres
+
+import (
+	"context"
+	"os"
+	"slices"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"room/internal/messaging/domain"
+)
+
+// fixture runs against the real database from DATABASE_URL and deletes only the
+// rows it created, so it is safe to run next to your own data.
+type fixture struct {
+	*Repository
+	t     *testing.T
+	rooms []int64
+	users []int64
+}
+
+func setup(t *testing.T) *fixture {
+	t.Helper()
+	url := os.Getenv("DATABASE_URL")
+	if url == "" {
+		t.Skip("DATABASE_URL not set")
+	}
+	pool, err := pgxpool.New(t.Context(), url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close) // registered first, so it runs after the row cleanup below
+	if err := pool.Ping(t.Context()); err != nil {
+		t.Fatalf("database not reachable (is docker compose up?): %v", err)
+	}
+
+	f := &fixture{Repository: New(pool), t: t}
+	t.Cleanup(func() {
+		ctx := context.Background() // t.Context() is already cancelled here
+		// Deleting rooms cascades to their members and messages; users go last.
+		if _, err := pool.Exec(ctx, `DELETE FROM rooms WHERE id = ANY($1)`, f.rooms); err != nil {
+			t.Error(err)
+		}
+		if _, err := pool.Exec(ctx, `DELETE FROM users WHERE id = ANY($1)`, f.users); err != nil {
+			t.Error(err)
+		}
+	})
+	return f
+}
+
+func (f *fixture) user() domain.UserID {
+	f.t.Helper()
+	var id int64
+	err := f.pool.QueryRow(f.t.Context(), `INSERT INTO users (name) VALUES ('itest') RETURNING id`).Scan(&id)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.users = append(f.users, id)
+	return domain.UserID(id)
+}
+
+func (f *fixture) room() *domain.Room {
+	f.t.Helper()
+	r, err := domain.NewRoom("itest")
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if err := f.CreateRoom(f.t.Context(), r); err != nil {
+		f.t.Fatal(err)
+	}
+	f.rooms = append(f.rooms, int64(r.ID))
+	return r
+}
+
+func (f *fixture) texts(roomID domain.RoomID, before domain.MessageID, limit int) []string {
+	f.t.Helper()
+	msgs, err := f.Messages(f.t.Context(), roomID, before, limit)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	var out []string
+	for _, m := range msgs {
+		out = append(out, m.Text)
+	}
+	return out
+}
+
+func TestCreateAndLoadRoom(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+
+	created := f.room()
+	if created.ID == 0 {
+		t.Fatal("CreateRoom didn't set the ID")
+	}
+
+	got, err := f.Room(ctx, created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.ID != created.ID || got.Name != "itest" || len(got.Members) != 0 {
+		t.Fatalf("got %+v", got)
+	}
+
+	if _, err := f.Room(ctx, 1<<62); err != domain.ErrRoomNotFound {
+		t.Fatalf("err = %v, want ErrRoomNotFound", err)
+	}
+}
+
+func TestMembers(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	a, b := f.user(), f.user()
+	room := f.room()
+
+	for _, u := range []domain.UserID{a, a, b} { // adding a twice must be a no-op
+		if err := f.AddMember(ctx, room.ID, u); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := f.Room(ctx, room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []domain.UserID{a, b}; !slices.Equal(got.Members, want) {
+		t.Fatalf("members = %v, want %v", got.Members, want)
+	}
+
+	for range 2 { // removing a twice must not fail
+		if err := f.RemoveMember(ctx, room.ID, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, _ = f.Room(ctx, room.ID)
+	if want := []domain.UserID{b}; !slices.Equal(got.Members, want) {
+		t.Fatalf("members = %v, want %v", got.Members, want)
+	}
+}
+
+func TestMessages(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	alice := f.user()
+	room, other := f.room(), f.room()
+	room.Join(alice)
+	other.Join(alice)
+
+	var ids []domain.MessageID
+	for _, text := range []string{"one", "two", "three"} {
+		m, err := room.Post(alice, text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved, err := f.AppendMessage(ctx, m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if saved.ID == 0 || saved.RoomID != room.ID || saved.From != alice || saved.Text != text {
+			t.Fatalf("saved = %+v", saved)
+		}
+		ids = append(ids, saved.ID)
+	}
+	if !slices.IsSorted(ids) || ids[0] == ids[1] || ids[1] == ids[2] {
+		t.Fatalf("ids should be strictly increasing, got %v", ids)
+	}
+
+	// a message in another room must never show up
+	m, _ := other.Post(alice, "elsewhere")
+	if _, err := f.AppendMessage(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, want := f.texts(room.ID, 0, 10), []string{"three", "two", "one"}; !slices.Equal(got, want) {
+		t.Fatalf("all = %v, want %v", got, want)
+	}
+	if got, want := f.texts(room.ID, 0, 2), []string{"three", "two"}; !slices.Equal(got, want) {
+		t.Fatalf("limit 2 = %v, want %v", got, want)
+	}
+	if got, want := f.texts(room.ID, ids[1], 10), []string{"one"}; !slices.Equal(got, want) {
+		t.Fatalf("before %d = %v, want %v", ids[1], got, want)
+	}
+	if got := f.texts(room.ID, 0, 0); len(got) != 0 {
+		t.Fatalf("limit 0 = %v, want none", got)
+	}
+}
+
+func TestUnknownRoomIsRejected(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	u := f.user()
+
+	if err := f.AddMember(ctx, 1<<62, u); err == nil {
+		t.Fatal("AddMember to a missing room should fail")
+	}
+	if _, err := f.AppendMessage(ctx, domain.Message{RoomID: 1 << 62, From: u, Text: "x"}); err == nil {
+		t.Fatal("AppendMessage to a missing room should fail")
+	}
+}
