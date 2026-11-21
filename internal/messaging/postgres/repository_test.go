@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"context"
+	"errors"
 	"os"
 	"slices"
 	"testing"
@@ -185,15 +186,23 @@ func TestMessages(t *testing.T) {
 	}
 }
 
-func TestUnknownRoomIsRejected(t *testing.T) {
+func TestMissingRoomOrUserIsReported(t *testing.T) {
 	f := setup(t)
 	ctx := t.Context()
 	u := f.user()
+	room := f.room()
+	const missing = 1 << 62
 
-	if err := f.AddMember(ctx, 1<<62, u); err == nil {
-		t.Fatal("AddMember to a missing room should fail")
+	if err := f.AddMember(ctx, missing, u); !errors.Is(err, domain.ErrRoomNotFound) {
+		t.Fatalf("AddMember missing room: err = %v, want ErrRoomNotFound", err)
 	}
-	if _, err := f.AppendMessage(ctx, domain.Message{RoomID: 1 << 62, From: u, Text: "x"}); err == nil {
-		t.Fatal("AppendMessage to a missing room should fail")
+	if err := f.AddMember(ctx, room.ID, missing); !errors.Is(err, domain.ErrUserNotFound) {
+		t.Fatalf("AddMember missing user: err = %v, want ErrUserNotFound", err)
+	}
+	if _, err := f.AppendMessage(ctx, domain.Message{RoomID: missing, From: u, Text: "x"}); !errors.Is(err, domain.ErrRoomNotFound) {
+		t.Fatalf("AppendMessage missing room: err = %v, want ErrRoomNotFound", err)
+	}
+	if _, err := f.AppendMessage(ctx, domain.Message{RoomID: room.ID, From: missing, Text: "x"}); !errors.Is(err, domain.ErrUserNotFound) {
+		t.Fatalf("AppendMessage missing user: err = %v, want ErrUserNotFound", err)
 	}
 }

@@ -1,0 +1,217 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log"
+	"net/http"
+	"strconv"
+	"time"
+
+	"room/internal/messaging/domain"
+)
+
+type API struct{ repo domain.Repository }
+
+// New returns the HTTP handler for the messaging API.
+func New(repo domain.Repository) http.Handler {
+	a := &API{repo}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /rooms", a.createRoom)
+	mux.HandleFunc("PUT /rooms/{id}/members/me", a.join)
+	mux.HandleFunc("POST /rooms/{id}/messages", a.postMessage)
+	mux.HandleFunc("GET /rooms/{id}/messages", a.listMessages)
+	return requireUser(mux)
+}
+
+type roomJSON struct {
+	ID   domain.RoomID `json:"id"`
+	Name string        `json:"name"`
+}
+
+// Fields must match domain.Message one for one: the handlers convert with messageJSON(m),
+// so the compiler flags any drift.
+type messageJSON struct {
+	ID     domain.MessageID `json:"id"`
+	RoomID domain.RoomID    `json:"room_id"`
+	From   domain.UserID    `json:"from"`
+	Text   string           `json:"text"`
+	At     time.Time        `json:"at"`
+}
+
+func (a *API) createRoom(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name string `json:"name"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	room, err := domain.NewRoom(req.Name)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if err := a.repo.CreateRoom(r.Context(), room); err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, roomJSON{room.ID, room.Name})
+}
+
+func (a *API) join(w http.ResponseWriter, r *http.Request) {
+	id, ok := roomID(w, r)
+	if !ok {
+		return
+	}
+	if err := a.repo.AddMember(r.Context(), id, userOf(r)); err != nil {
+		fail(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (a *API) postMessage(w http.ResponseWriter, r *http.Request) {
+	id, ok := roomID(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Text string `json:"text"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	room, err := a.repo.Room(r.Context(), id)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	m, err := room.Post(userOf(r), req.Text)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	saved, err := a.repo.AppendMessage(r.Context(), m)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, messageJSON(saved))
+}
+
+func (a *API) listMessages(w http.ResponseWriter, r *http.Request) {
+	id, ok := roomID(w, r)
+	if !ok {
+		return
+	}
+	before, err1 := queryInt(r, "before", 0)
+	limit, err2 := queryInt(r, "limit", 50)
+	if err1 != nil || err2 != nil || before < 0 || limit < 1 {
+		writeError(w, http.StatusBadRequest, "invalid before or limit")
+		return
+	}
+	limit = min(limit, 100)
+
+	room, err := a.repo.Room(r.Context(), id)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if !room.IsMember(userOf(r)) {
+		fail(w, domain.ErrNotMember)
+		return
+	}
+	msgs, err := a.repo.Messages(r.Context(), id, domain.MessageID(before), int(limit))
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	out := make([]messageJSON, len(msgs)) // non-nil, so an empty page is [] and not null
+	for i, m := range msgs {
+		out[i] = messageJSON(m)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+type userKey struct{}
+
+// shortcut: trusts the X-User-ID header, so any caller can impersonate any user.
+// Fine on localhost only; replace with token verification once identity exists.
+func requireUser(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.ParseInt(r.Header.Get("X-User-ID"), 10, 64)
+		if err != nil || id <= 0 {
+			writeError(w, http.StatusUnauthorized, "missing or invalid X-User-ID header")
+			return
+		}
+		ctx := context.WithValue(r.Context(), userKey{}, domain.UserID(id))
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func userOf(r *http.Request) domain.UserID {
+	return r.Context().Value(userKey{}).(domain.UserID)
+}
+
+func roomID(w http.ResponseWriter, r *http.Request) (domain.RoomID, bool) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "invalid room id")
+		return 0, false
+	}
+	return domain.RoomID(id), true
+}
+
+func queryInt(r *http.Request, key string, def int64) (int64, error) {
+	s := r.URL.Query().Get(key)
+	if s == "" {
+		return def, nil
+	}
+	return strconv.ParseInt(s, 10, 64)
+}
+
+func decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return false
+	}
+	return true
+}
+
+// Only the caller's own ID can be a missing user, so that is a 401, not a 404.
+var statuses = []struct {
+	err    error
+	status int
+}{
+	{domain.ErrEmptyName, http.StatusBadRequest},
+	{domain.ErrEmptyMessage, http.StatusBadRequest},
+	{domain.ErrNotMember, http.StatusForbidden},
+	{domain.ErrRoomNotFound, http.StatusNotFound},
+	{domain.ErrUserNotFound, http.StatusUnauthorized},
+}
+
+// fail writes a known domain error with its status; anything else is logged and hidden behind a 500.
+func fail(w http.ResponseWriter, err error) {
+	for _, s := range statuses {
+		if errors.Is(err, s.err) {
+			writeError(w, s.status, s.err.Error())
+			return
+		}
+	}
+	log.Printf("internal error: %v", err)
+	writeError(w, http.StatusInternalServerError, "internal error")
+}
+
+func writeError(w http.ResponseWriter, status int, msg string) {
+	writeJSON(w, status, map[string]string{"error": msg})
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(v); err != nil {
+		log.Printf("write response: %v", err)
+	}
+}

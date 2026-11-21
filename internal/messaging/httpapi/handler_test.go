@@ -1,0 +1,215 @@
+package httpapi
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"room/internal/messaging/domain"
+	"room/internal/messaging/postgres"
+)
+
+// env runs the real handler against the real database from DATABASE_URL and deletes
+// only the rows it created.
+type env struct {
+	t     *testing.T
+	h     http.Handler
+	rooms []int64
+	users []int64
+	pool  *pgxpool.Pool
+}
+
+func setup(t *testing.T) *env {
+	t.Helper()
+	url := os.Getenv("DATABASE_URL")
+	if url == "" {
+		t.Skip("DATABASE_URL not set")
+	}
+	pool, err := pgxpool.New(t.Context(), url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close) // registered first, so it runs after the row cleanup below
+	if err := pool.Ping(t.Context()); err != nil {
+		t.Fatalf("database not reachable (is docker compose up?): %v", err)
+	}
+
+	e := &env{t: t, h: New(postgres.New(pool)), pool: pool}
+	t.Cleanup(func() {
+		ctx := context.Background() // t.Context() is already cancelled here
+		// Deleting rooms cascades to their members and messages; users go last.
+		if _, err := pool.Exec(ctx, `DELETE FROM rooms WHERE id = ANY($1)`, e.rooms); err != nil {
+			t.Error(err)
+		}
+		if _, err := pool.Exec(ctx, `DELETE FROM users WHERE id = ANY($1)`, e.users); err != nil {
+			t.Error(err)
+		}
+	})
+	return e
+}
+
+func (e *env) user() domain.UserID {
+	e.t.Helper()
+	var id int64
+	err := e.pool.QueryRow(e.t.Context(), `INSERT INTO users (name) VALUES ('itest') RETURNING id`).Scan(&id)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.users = append(e.users, id)
+	return domain.UserID(id)
+}
+
+// do sends a request as the given user (0 sends no X-User-ID header).
+func (e *env) do(user domain.UserID, method, path, body string) *httptest.ResponseRecorder {
+	e.t.Helper()
+	req := httptest.NewRequestWithContext(e.t.Context(), method, path, strings.NewReader(body))
+	if user != 0 {
+		req.Header.Set("X-User-ID", strconv.FormatInt(int64(user), 10))
+	}
+	rec := httptest.NewRecorder()
+	e.h.ServeHTTP(rec, req)
+	return rec
+}
+
+func (e *env) expect(rec *httptest.ResponseRecorder, status int) {
+	e.t.Helper()
+	if rec.Code != status {
+		e.t.Fatalf("status = %d, want %d; body: %s", rec.Code, status, rec.Body)
+	}
+}
+
+func (e *env) room(user domain.UserID, name string) domain.RoomID {
+	e.t.Helper()
+	rec := e.do(user, "POST", "/rooms", fmt.Sprintf(`{"name":%q}`, name))
+	e.expect(rec, http.StatusCreated)
+	var got roomJSON
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || got.ID == 0 || got.Name != name {
+		e.t.Fatalf("room = %+v, err = %v", got, err)
+	}
+	e.rooms = append(e.rooms, int64(got.ID))
+	return got.ID
+}
+
+func (e *env) texts(rec *httptest.ResponseRecorder) []string {
+	e.t.Helper()
+	e.expect(rec, http.StatusOK)
+	var msgs []messageJSON
+	if err := json.Unmarshal(rec.Body.Bytes(), &msgs); err != nil {
+		e.t.Fatal(err)
+	}
+	var out []string
+	for _, m := range msgs {
+		out = append(out, m.Text)
+	}
+	return out
+}
+
+func TestAuthRequired(t *testing.T) {
+	h := New(nil) // every request here is rejected before the repository is touched
+	for _, id := range []string{"", "abc", "0", "-3"} {
+		req := httptest.NewRequestWithContext(t.Context(), "POST", "/rooms", strings.NewReader(`{"name":"x"}`))
+		if id != "" {
+			req.Header.Set("X-User-ID", id)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Errorf("X-User-ID %q: status = %d, want 401", id, rec.Code)
+		}
+	}
+}
+
+func TestMessagingFlow(t *testing.T) {
+	e := setup(t)
+	alice, bob := e.user(), e.user()
+	room := fmt.Sprintf("/rooms/%d", e.room(alice, "itest"))
+
+	e.expect(e.do(alice, "PUT", room+"/members/me", ""), http.StatusNoContent)
+	e.expect(e.do(alice, "PUT", room+"/members/me", ""), http.StatusNoContent) // joining twice is fine
+
+	// an empty room lists as [] and not null
+	rec := e.do(alice, "GET", room+"/messages", "")
+	e.expect(rec, http.StatusOK)
+	if strings.TrimSpace(rec.Body.String()) != "[]" {
+		t.Fatalf("empty room body = %q, want []", rec.Body)
+	}
+
+	var ids []domain.MessageID
+	for _, text := range []string{"one", "two", "three"} {
+		rec := e.do(alice, "POST", room+"/messages", fmt.Sprintf(`{"text":%q}`, text))
+		e.expect(rec, http.StatusCreated)
+		var m messageJSON
+		if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
+			t.Fatal(err)
+		}
+		if m.ID == 0 || m.From != alice || m.Text != text || m.At.IsZero() {
+			t.Fatalf("saved message = %+v", m)
+		}
+		ids = append(ids, m.ID)
+	}
+
+	// bob never joined: he can neither post nor read
+	e.expect(e.do(bob, "POST", room+"/messages", `{"text":"hey"}`), http.StatusForbidden)
+	e.expect(e.do(bob, "GET", room+"/messages", ""), http.StatusForbidden)
+
+	if got, want := e.texts(e.do(alice, "GET", room+"/messages", "")), []string{"three", "two", "one"}; !slices.Equal(got, want) {
+		t.Fatalf("all = %v, want %v", got, want)
+	}
+	if got, want := e.texts(e.do(alice, "GET", room+"/messages?limit=1", "")), []string{"three"}; !slices.Equal(got, want) {
+		t.Fatalf("limit=1 = %v, want %v", got, want)
+	}
+	older := fmt.Sprintf("%s/messages?before=%d", room, ids[2])
+	if got, want := e.texts(e.do(alice, "GET", older, "")), []string{"two", "one"}; !slices.Equal(got, want) {
+		t.Fatalf("before newest = %v, want %v", got, want)
+	}
+
+	// once bob joins he can read the whole history
+	e.expect(e.do(bob, "PUT", room+"/members/me", ""), http.StatusNoContent)
+	if got := e.texts(e.do(bob, "GET", room+"/messages", "")); len(got) != 3 {
+		t.Fatalf("bob sees %v, want 3 messages", got)
+	}
+}
+
+func TestBadRequests(t *testing.T) {
+	e := setup(t)
+	alice := e.user()
+	room := fmt.Sprintf("/rooms/%d", e.room(alice, "itest"))
+	e.expect(e.do(alice, "PUT", room+"/members/me", ""), http.StatusNoContent)
+	missing := "/rooms/" + strconv.FormatInt(1<<62, 10)
+	ghost := domain.UserID(1 << 62) // a caller that isn't in the users table
+
+	for _, c := range []struct {
+		name         string
+		user         domain.UserID
+		method, path string
+		body         string
+		want         int
+	}{
+		{"room id is not a number", alice, "GET", "/rooms/abc/messages", "", 400},
+		{"list in missing room", alice, "GET", missing + "/messages", "", 404},
+		{"join missing room", alice, "PUT", missing + "/members/me", "", 404},
+		{"post in missing room", alice, "POST", missing + "/messages", `{"text":"x"}`, 404},
+		{"caller does not exist", ghost, "PUT", room + "/members/me", "", 401},
+		{"room body is not JSON", alice, "POST", "/rooms", "{", 400},
+		{"room name is blank", alice, "POST", "/rooms", `{"name":"  "}`, 400},
+		{"message body is not JSON", alice, "POST", room + "/messages", "{", 400},
+		{"message text is blank", alice, "POST", room + "/messages", `{"text":" "}`, 400},
+		{"limit is zero", alice, "GET", room + "/messages?limit=0", "", 400},
+		{"limit is not a number", alice, "GET", room + "/messages?limit=abc", "", 400},
+		{"before is negative", alice, "GET", room + "/messages?before=-1", "", 400},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e.t = t
+			e.expect(e.do(c.user, c.method, c.path, c.body), c.want)
+		})
+	}
+}

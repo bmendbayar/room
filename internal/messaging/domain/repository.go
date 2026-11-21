@@ -5,7 +5,10 @@ import (
 	"errors"
 )
 
-var ErrRoomNotFound = errors.New("room not found")
+var (
+	ErrRoomNotFound = errors.New("room not found")
+	ErrUserNotFound = errors.New("user not found")
+)
 
 type Repository interface {
 	CreateRoom(ctx context.Context, r *Room) error

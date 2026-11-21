@@ -1,3 +1,4 @@
+-- Owned by the future identity context; messaging only reads id and name.
 CREATE TABLE IF NOT EXISTS users (
     id   BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     name TEXT NOT NULL

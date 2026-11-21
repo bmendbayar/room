@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"room/internal/messaging/domain"
@@ -16,6 +18,19 @@ type Repository struct{ pool *pgxpool.Pool }
 func New(pool *pgxpool.Pool) *Repository { return &Repository{pool} }
 
 var _ domain.Repository = (*Repository)(nil)
+
+func fkError(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+		switch {
+		case strings.Contains(pgErr.ConstraintName, "room_id"):
+			return domain.ErrRoomNotFound
+		case strings.Contains(pgErr.ConstraintName, "user_id"):
+			return domain.ErrUserNotFound
+		}
+	}
+	return err
+}
 
 func (r *Repository) CreateRoom(ctx context.Context, room *domain.Room) error {
 	err := r.pool.
@@ -57,7 +72,7 @@ func (r *Repository) AddMember(
 	_, err := r.pool.Exec(ctx,
 		`INSERT INTO room_members (room_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, roomID, u)
 	if err != nil {
-		return fmt.Errorf("add member: %w", err)
+		return fmt.Errorf("add member: %w", fkError(err))
 	}
 	return nil
 }
@@ -79,7 +94,7 @@ func (r *Repository) AppendMessage(
 		`INSERT INTO messages (room_id, user_id, text, at) VALUES ($1, $2, $3, $4) RETURNING id`,
 		m.RoomID, m.From, m.Text, m.At).Scan(&m.ID)
 	if err != nil {
-		return domain.Message{}, fmt.Errorf("append message: %w", err)
+		return domain.Message{}, fmt.Errorf("append message: %w", fkError(err))
 	}
 	return m, nil
 }
@@ -87,7 +102,7 @@ func (r *Repository) AppendMessage(
 func (r *Repository) Messages(
 	ctx context.Context, roomID domain.RoomID, before domain.MessageID, limit int,
 ) ([]domain.Message, error) {
-	if limit <= 0 { // Postgres rejects a negative LIMIT
+	if limit <= 0 {
 		return nil, nil
 	}
 	rows, err := r.pool.Query(ctx,

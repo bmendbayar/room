@@ -4,10 +4,16 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"room/internal/messaging/httpapi"
+	"room/internal/messaging/postgres"
 )
 
 func main() {
@@ -21,9 +27,14 @@ func run() error {
 	if url == "" {
 		return fmt.Errorf("DATABASE_URL not set")
 	}
+	// Loopback only by default: requests are identified by a spoofable X-User-ID header.
+	addr := os.Getenv("ADDR")
+	if addr == "" {
+		addr = "localhost:8080"
+	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
 	pool, err := pgxpool.New(ctx, url)
 	if err != nil {
@@ -31,9 +42,33 @@ func run() error {
 	}
 	defer pool.Close()
 
-	if err := pool.Ping(ctx); err != nil {
+	pingCtx, cancelPing := context.WithTimeout(ctx, 5*time.Second)
+	err = pool.Ping(pingCtx)
+	cancelPing()
+	if err != nil {
 		return fmt.Errorf("ping database: %w", err)
 	}
 	log.Println("connected to database")
-	return nil
+
+	srv := &http.Server{
+		Addr:         addr,
+		Handler:      httpapi.New(postgres.New(pool)),
+		ReadTimeout:  10 * time.Second,
+		WriteTimeout: 10 * time.Second,
+		IdleTimeout:  60 * time.Second,
+	}
+	errc := make(chan error, 1)
+	go func() { errc <- srv.ListenAndServe() }()
+	log.Printf("listening on %s", addr)
+
+	select {
+	case err := <-errc: // failed to start, for example the port is taken
+		return err
+	case <-ctx.Done():
+	}
+
+	log.Println("shutting down")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	return srv.Shutdown(shutdownCtx)
 }
