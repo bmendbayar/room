@@ -3,8 +3,8 @@ package domain
 import "testing"
 
 const (
-	alice UserID = 1
-	bob   UserID = 2
+	turuu UserID = 1
+	sanchir   UserID = 2
 )
 
 func TestNewRoom(t *testing.T) {
@@ -20,42 +20,42 @@ func TestNewRoom(t *testing.T) {
 func TestJoinLeave(t *testing.T) {
 	r, _ := NewRoom("general")
 
-	r.Join(alice)
-	r.Join(alice) // no-op
+	r.Join(turuu)
+	r.Join(turuu) // no-op
 	if len(r.Members) != 1 {
 		t.Fatalf("members = %d, want 1", len(r.Members))
 	}
 
-	r.Leave(bob) // not a member: no-op
-	r.Leave(alice)
-	r.Leave(alice) // no-op
-	if r.IsMember(alice) {
-		t.Fatal("alice still a member after Leave")
+	r.Leave(sanchir) // not a member: no-op
+	r.Leave(turuu)
+	r.Leave(turuu) // no-op
+	if r.IsMember(turuu) {
+		t.Fatal("turuu still a member after Leave")
 	}
 }
 
 func TestPost(t *testing.T) {
 	r, _ := NewRoom("general")
 	r.ID = 7
-	r.Join(alice)
+	r.Join(turuu)
 
-	m, err := r.Post(alice, "hi")
+	m, err := r.Post(turuu, "hi")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.RoomID != 7 || m.From != alice || m.Text != "hi" || m.ID != 0 || m.At.IsZero() {
+	if m.RoomID != 7 || m.From != turuu || m.Text != "hi" || m.ID != 0 || m.At.IsZero() {
 		t.Fatalf("unexpected message %+v", m)
 	}
 
-	if _, err := r.Post(alice, "  "); err != ErrEmptyMessage {
+	if _, err := r.Post(turuu, "  "); err != ErrEmptyMessage {
 		t.Fatalf("err = %v, want ErrEmptyMessage", err)
 	}
-	if _, err := r.Post(bob, "hey"); err != ErrNotMember {
+	if _, err := r.Post(sanchir, "hey"); err != ErrNotMember {
 		t.Fatalf("err = %v, want ErrNotMember", err)
 	}
 
-	r.Leave(alice)
-	if _, err := r.Post(alice, "again"); err != ErrNotMember {
+	r.Leave(turuu)
+	if _, err := r.Post(turuu, "again"); err != ErrNotMember {
 		t.Fatalf("err = %v, want ErrNotMember", err)
 	}
 }

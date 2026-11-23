@@ -69,20 +69,20 @@ func say(ctx context.Context, repo domain.Repository, r *domain.Room, u domain.U
 }
 
 func seed(ctx context.Context, pool *pgxpool.Pool, repo domain.Repository) error {
-	alice, err := newUser(ctx, pool, "demo-alice")
+	turuu, err := newUser(ctx, pool, "demo-turuu")
 	if err != nil {
 		return err
 	}
-	bob, err := newUser(ctx, pool, "demo-bob")
+	sanchir, err := newUser(ctx, pool, "demo-sanchir")
 	if err != nil {
 		return err
 	}
 
-	general, err := newRoom(ctx, repo, "demo-general", alice, bob)
+	general, err := newRoom(ctx, repo, "demo-general", turuu, sanchir)
 	if err != nil {
 		return err
 	}
-	random, err := newRoom(ctx, repo, "demo-random", bob)
+	random, err := newRoom(ctx, repo, "demo-random", sanchir)
 	if err != nil {
 		return err
 	}
@@ -92,21 +92,21 @@ func seed(ctx context.Context, pool *pgxpool.Pool, repo domain.Repository) error
 		from domain.UserID
 		text string
 	}{
-		{general, alice, "hi bob"},
-		{general, bob, "hey alice"},
-		{general, alice, "is this being saved?"},
-		{general, bob, "we'll find out after a restart"},
-		{random, bob, "anyone here?"},
+		{general, turuu, "hi sanchir"},
+		{general, sanchir, "hey turuu"},
+		{general, turuu, "is this being saved?"},
+		{general, sanchir, "we'll find out after a restart"},
+		{random, sanchir, "anyone here?"},
 	} {
 		if err := say(ctx, repo, s.room, s.from, s.text); err != nil {
 			return err
 		}
 	}
 
-	// the domain rule should reject this: alice never joined demo-random
-	err = say(ctx, repo, random, alice, "let me in")
-	fmt.Println("alice posting in demo-random is rejected:", errors.Is(err, domain.ErrNotMember))
-	fmt.Printf("seeded users %d,%d and rooms %d,%d\n", alice, bob, general.ID, random.ID)
+	// the domain rule should reject this: turuu never joined demo-random
+	err = say(ctx, repo, random, turuu, "let me in")
+	fmt.Println("turuu posting in demo-random is rejected:", errors.Is(err, domain.ErrNotMember))
+	fmt.Printf("seeded users %d,%d and rooms %d,%d\n", turuu, sanchir, general.ID, random.ID)
 	return nil
 }
 

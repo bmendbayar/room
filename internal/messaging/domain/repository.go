@@ -13,6 +13,10 @@ var (
 type Repository interface {
 	CreateRoom(ctx context.Context, r *Room) error
 	Room(ctx context.Context, id RoomID) (*Room, error)
+	// Rooms lists the rooms u has joined, with ID and Name only; Members is left nil.
+	Rooms(ctx context.Context, u UserID) ([]Room, error)
+	// shortcut: users belong to the future identity context; move this there when it exists.
+	UserName(ctx context.Context, u UserID) (string, error)
 	AddMember(ctx context.Context, roomID RoomID, u UserID) error
 	RemoveMember(ctx context.Context, roomID RoomID, u UserID) error
 	AppendMessage(ctx context.Context, m Message) (Message, error)

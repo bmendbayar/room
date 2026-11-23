@@ -130,14 +130,14 @@ func TestAuthRequired(t *testing.T) {
 
 func TestMessagingFlow(t *testing.T) {
 	e := setup(t)
-	alice, bob := e.user(), e.user()
-	room := fmt.Sprintf("/rooms/%d", e.room(alice, "itest"))
+	turuu, sanchir := e.user(), e.user()
+	room := fmt.Sprintf("/rooms/%d", e.room(turuu, "itest"))
 
-	e.expect(e.do(alice, "PUT", room+"/members/me", ""), http.StatusNoContent)
-	e.expect(e.do(alice, "PUT", room+"/members/me", ""), http.StatusNoContent) // joining twice is fine
+	e.expect(e.do(turuu, "PUT", room+"/members/me", ""), http.StatusNoContent)
+	e.expect(e.do(turuu, "PUT", room+"/members/me", ""), http.StatusNoContent) // joining twice is fine
 
 	// an empty room lists as [] and not null
-	rec := e.do(alice, "GET", room+"/messages", "")
+	rec := e.do(turuu, "GET", room+"/messages", "")
 	e.expect(rec, http.StatusOK)
 	if strings.TrimSpace(rec.Body.String()) != "[]" {
 		t.Fatalf("empty room body = %q, want []", rec.Body)
@@ -145,45 +145,50 @@ func TestMessagingFlow(t *testing.T) {
 
 	var ids []domain.MessageID
 	for _, text := range []string{"one", "two", "three"} {
-		rec := e.do(alice, "POST", room+"/messages", fmt.Sprintf(`{"text":%q}`, text))
+		rec := e.do(turuu, "POST", room+"/messages", fmt.Sprintf(`{"text":%q}`, text))
 		e.expect(rec, http.StatusCreated)
 		var m messageJSON
 		if err := json.Unmarshal(rec.Body.Bytes(), &m); err != nil {
 			t.Fatal(err)
 		}
-		if m.ID == 0 || m.From != alice || m.Text != text || m.At.IsZero() {
+		if m.ID == 0 || m.From != turuu || m.Text != text || m.At.IsZero() {
 			t.Fatalf("saved message = %+v", m)
 		}
 		ids = append(ids, m.ID)
 	}
 
-	// bob never joined: he can neither post nor read
-	e.expect(e.do(bob, "POST", room+"/messages", `{"text":"hey"}`), http.StatusForbidden)
-	e.expect(e.do(bob, "GET", room+"/messages", ""), http.StatusForbidden)
+	// sanchir never joined: he can neither post nor read
+	e.expect(e.do(sanchir, "POST", room+"/messages", `{"text":"hey"}`), http.StatusForbidden)
+	e.expect(e.do(sanchir, "GET", room+"/messages", ""), http.StatusForbidden)
 
-	if got, want := e.texts(e.do(alice, "GET", room+"/messages", "")), []string{"three", "two", "one"}; !slices.Equal(got, want) {
+	if got, want := e.texts(e.do(turuu, "GET", room+"/messages", "")), []string{"three", "two", "one"}; !slices.Equal(got, want) {
 		t.Fatalf("all = %v, want %v", got, want)
 	}
-	if got, want := e.texts(e.do(alice, "GET", room+"/messages?limit=1", "")), []string{"three"}; !slices.Equal(got, want) {
+	if got, want := e.texts(e.do(turuu, "GET", room+"/messages?limit=1", "")), []string{"three"}; !slices.Equal(got, want) {
 		t.Fatalf("limit=1 = %v, want %v", got, want)
 	}
 	older := fmt.Sprintf("%s/messages?before=%d", room, ids[2])
-	if got, want := e.texts(e.do(alice, "GET", older, "")), []string{"two", "one"}; !slices.Equal(got, want) {
+	if got, want := e.texts(e.do(turuu, "GET", older, "")), []string{"two", "one"}; !slices.Equal(got, want) {
 		t.Fatalf("before newest = %v, want %v", got, want)
 	}
 
-	// once bob joins he can read the whole history
-	e.expect(e.do(bob, "PUT", room+"/members/me", ""), http.StatusNoContent)
-	if got := e.texts(e.do(bob, "GET", room+"/messages", "")); len(got) != 3 {
-		t.Fatalf("bob sees %v, want 3 messages", got)
+	// once sanchir joins he can read the whole history
+	e.expect(e.do(sanchir, "PUT", room+"/members/me", ""), http.StatusNoContent)
+	if got := e.texts(e.do(sanchir, "GET", room+"/messages", "")); len(got) != 3 {
+		t.Fatalf("sanchir sees %v, want 3 messages", got)
 	}
+
+	// after leaving he is locked out again; leaving twice is fine
+	e.expect(e.do(sanchir, "DELETE", room+"/members/me", ""), http.StatusNoContent)
+	e.expect(e.do(sanchir, "DELETE", room+"/members/me", ""), http.StatusNoContent)
+	e.expect(e.do(sanchir, "GET", room+"/messages", ""), http.StatusForbidden)
 }
 
 func TestBadRequests(t *testing.T) {
 	e := setup(t)
-	alice := e.user()
-	room := fmt.Sprintf("/rooms/%d", e.room(alice, "itest"))
-	e.expect(e.do(alice, "PUT", room+"/members/me", ""), http.StatusNoContent)
+	turuu := e.user()
+	room := fmt.Sprintf("/rooms/%d", e.room(turuu, "itest"))
+	e.expect(e.do(turuu, "PUT", room+"/members/me", ""), http.StatusNoContent)
 	missing := "/rooms/" + strconv.FormatInt(1<<62, 10)
 	ghost := domain.UserID(1 << 62) // a caller that isn't in the users table
 
@@ -194,22 +199,59 @@ func TestBadRequests(t *testing.T) {
 		body         string
 		want         int
 	}{
-		{"room id is not a number", alice, "GET", "/rooms/abc/messages", "", 400},
-		{"list in missing room", alice, "GET", missing + "/messages", "", 404},
-		{"join missing room", alice, "PUT", missing + "/members/me", "", 404},
-		{"post in missing room", alice, "POST", missing + "/messages", `{"text":"x"}`, 404},
+		{"room id is not a number", turuu, "GET", "/rooms/abc/messages", "", 400},
+		{"list in missing room", turuu, "GET", missing + "/messages", "", 404},
+		{"join missing room", turuu, "PUT", missing + "/members/me", "", 404},
+		{"post in missing room", turuu, "POST", missing + "/messages", `{"text":"x"}`, 404},
 		{"caller does not exist", ghost, "PUT", room + "/members/me", "", 401},
-		{"room body is not JSON", alice, "POST", "/rooms", "{", 400},
-		{"room name is blank", alice, "POST", "/rooms", `{"name":"  "}`, 400},
-		{"message body is not JSON", alice, "POST", room + "/messages", "{", 400},
-		{"message text is blank", alice, "POST", room + "/messages", `{"text":" "}`, 400},
-		{"limit is zero", alice, "GET", room + "/messages?limit=0", "", 400},
-		{"limit is not a number", alice, "GET", room + "/messages?limit=abc", "", 400},
-		{"before is negative", alice, "GET", room + "/messages?before=-1", "", 400},
+		{"room body is not JSON", turuu, "POST", "/rooms", "{", 400},
+		{"room name is blank", turuu, "POST", "/rooms", `{"name":"  "}`, 400},
+		{"message body is not JSON", turuu, "POST", room + "/messages", "{", 400},
+		{"message text is blank", turuu, "POST", room + "/messages", `{"text":" "}`, 400},
+		{"limit is zero", turuu, "GET", room + "/messages?limit=0", "", 400},
+		{"limit is not a number", turuu, "GET", room + "/messages?limit=abc", "", 400},
+		{"before is negative", turuu, "GET", room + "/messages?before=-1", "", 400},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			e.t = t
 			e.expect(e.do(c.user, c.method, c.path, c.body), c.want)
 		})
 	}
+}
+
+func TestRoomsAndUsers(t *testing.T) {
+	e := setup(t)
+	turuu := e.user()
+	id := e.room(turuu, "itest")
+
+	list := func(u domain.UserID) []roomJSON {
+		rec := e.do(u, "GET", "/rooms", "")
+		e.expect(rec, http.StatusOK)
+		var rooms []roomJSON
+		if err := json.Unmarshal(rec.Body.Bytes(), &rooms); err != nil {
+			t.Fatal(err)
+		}
+		return rooms
+	}
+	// only joined rooms are listed
+	if rooms := list(turuu); slices.Contains(rooms, roomJSON{id, "itest"}) {
+		t.Fatalf("rooms = %+v, lists %d before joining", rooms, id)
+	}
+	e.expect(e.do(turuu, "PUT", fmt.Sprintf("/rooms/%d/members/me", id), ""), http.StatusNoContent)
+	if rooms := list(turuu); !slices.Contains(rooms, roomJSON{id, "itest"}) {
+		t.Fatalf("rooms = %+v, missing %d", rooms, id)
+	}
+
+	rec := e.do(turuu, "GET", fmt.Sprintf("/users/%d", turuu), "")
+	e.expect(rec, http.StatusOK)
+	var u struct {
+		ID   domain.UserID `json:"id"`
+		Name string        `json:"name"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &u); err != nil || u.ID != turuu || u.Name != "itest" {
+		t.Fatalf("user = %+v, err = %v", u, err)
+	}
+
+	e.expect(e.do(turuu, "GET", "/users/"+strconv.FormatInt(1<<62, 10), ""), http.StatusNotFound)
+	e.expect(e.do(turuu, "GET", "/users/abc", ""), http.StatusBadRequest)
 }

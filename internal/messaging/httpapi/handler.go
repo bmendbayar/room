@@ -18,8 +18,11 @@ type API struct{ repo domain.Repository }
 func New(repo domain.Repository) http.Handler {
 	a := &API{repo}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /rooms", a.listRooms)
+	mux.HandleFunc("GET /users/{id}", a.getUser)
 	mux.HandleFunc("POST /rooms", a.createRoom)
 	mux.HandleFunc("PUT /rooms/{id}/members/me", a.join)
+	mux.HandleFunc("DELETE /rooms/{id}/members/me", a.leave)
 	mux.HandleFunc("POST /rooms/{id}/messages", a.postMessage)
 	mux.HandleFunc("GET /rooms/{id}/messages", a.listMessages)
 	return requireUser(mux)
@@ -59,12 +62,56 @@ func (a *API) createRoom(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, roomJSON{room.ID, room.Name})
 }
 
+func (a *API) listRooms(w http.ResponseWriter, r *http.Request) {
+	rooms, err := a.repo.Rooms(r.Context(), userOf(r))
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	out := make([]roomJSON, len(rooms)) // non-nil, so no rooms is [] and not null
+	for i, room := range rooms {
+		out[i] = roomJSON{room.ID, room.Name}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (a *API) getUser(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, "invalid user id")
+		return
+	}
+	name, err := a.repo.UserName(r.Context(), domain.UserID(id))
+	if errors.Is(err, domain.ErrUserNotFound) { // fail would say 401, but this ID isn't the caller's
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": id, "name": name})
+}
+
 func (a *API) join(w http.ResponseWriter, r *http.Request) {
 	id, ok := roomID(w, r)
 	if !ok {
 		return
 	}
 	if err := a.repo.AddMember(r.Context(), id, userOf(r)); err != nil {
+		fail(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// leave is idempotent: leaving a room you aren't in, or one that doesn't exist, is also 204.
+func (a *API) leave(w http.ResponseWriter, r *http.Request) {
+	id, ok := roomID(w, r)
+	if !ok {
+		return
+	}
+	if err := a.repo.RemoveMember(r.Context(), id, userOf(r)); err != nil {
 		fail(w, err)
 		return
 	}

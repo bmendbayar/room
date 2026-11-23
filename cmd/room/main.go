@@ -50,9 +50,14 @@ func run() error {
 	}
 	log.Println("connected to database")
 
+	// API under /api, UI at /. shortcut: "web" is relative to the working directory, so run from the repo root; use go:embed to ship one binary.
+	mux := http.NewServeMux()
+	mux.Handle("/api/", http.StripPrefix("/api", httpapi.New(postgres.New(pool))))
+	mux.Handle("/", http.FileServer(http.Dir("web")))
+
 	srv := &http.Server{
 		Addr:         addr,
-		Handler:      httpapi.New(postgres.New(pool)),
+		Handler:      mux,
 		ReadTimeout:  10 * time.Second,
 		WriteTimeout: 10 * time.Second,
 		IdleTimeout:  60 * time.Second,

@@ -66,6 +66,37 @@ func (r *Repository) Room(ctx context.Context, id domain.RoomID) (*domain.Room, 
 	return room, nil
 }
 
+func (r *Repository) Rooms(ctx context.Context, u domain.UserID) ([]domain.Room, error) {
+	rows, err := r.pool.Query(ctx, `
+		SELECT r.id, r.name FROM rooms r
+		JOIN room_members m ON m.room_id = r.id
+		WHERE m.user_id = $1 ORDER BY r.id`, u)
+	if err != nil {
+		return nil, fmt.Errorf("list rooms: %w", err)
+	}
+	rooms, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (domain.Room, error) {
+		var room domain.Room
+		err := row.Scan(&room.ID, &room.Name)
+		return room, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list rooms: %w", err)
+	}
+	return rooms, nil
+}
+
+func (r *Repository) UserName(ctx context.Context, u domain.UserID) (string, error) {
+	var name string
+	err := r.pool.QueryRow(ctx, `SELECT name FROM users WHERE id = $1`, u).Scan(&name)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", domain.ErrUserNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("load user: %w", err)
+	}
+	return name, nil
+}
+
 func (r *Repository) AddMember(
 	ctx context.Context, roomID domain.RoomID, u domain.UserID,
 ) error {

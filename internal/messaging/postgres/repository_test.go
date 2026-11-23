@@ -142,14 +142,14 @@ func TestMembers(t *testing.T) {
 func TestMessages(t *testing.T) {
 	f := setup(t)
 	ctx := t.Context()
-	alice := f.user()
+	turuu := f.user()
 	room, other := f.room(), f.room()
-	room.Join(alice)
-	other.Join(alice)
+	room.Join(turuu)
+	other.Join(turuu)
 
 	var ids []domain.MessageID
 	for _, text := range []string{"one", "two", "three"} {
-		m, err := room.Post(alice, text)
+		m, err := room.Post(turuu, text)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -157,7 +157,7 @@ func TestMessages(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if saved.ID == 0 || saved.RoomID != room.ID || saved.From != alice || saved.Text != text {
+		if saved.ID == 0 || saved.RoomID != room.ID || saved.From != turuu || saved.Text != text {
 			t.Fatalf("saved = %+v", saved)
 		}
 		ids = append(ids, saved.ID)
@@ -167,7 +167,7 @@ func TestMessages(t *testing.T) {
 	}
 
 	// a message in another room must never show up
-	m, _ := other.Post(alice, "elsewhere")
+	m, _ := other.Post(turuu, "elsewhere")
 	if _, err := f.AppendMessage(ctx, m); err != nil {
 		t.Fatal(err)
 	}
@@ -204,5 +204,34 @@ func TestMissingRoomOrUserIsReported(t *testing.T) {
 	}
 	if _, err := f.AppendMessage(ctx, domain.Message{RoomID: room.ID, From: missing, Text: "x"}); !errors.Is(err, domain.ErrUserNotFound) {
 		t.Fatalf("AppendMessage missing user: err = %v, want ErrUserNotFound", err)
+	}
+}
+
+func TestRoomsAndUserName(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	u := f.user()
+	room := f.room()
+
+	has := func(rooms []domain.Room) bool {
+		return slices.ContainsFunc(rooms, func(r domain.Room) bool { return r.ID == room.ID && r.Name == "itest" })
+	}
+	rooms, err := f.Rooms(ctx, u)
+	if err != nil || has(rooms) {
+		t.Fatalf("before joining: Rooms = %+v, err = %v, want room %d absent", rooms, err, room.ID)
+	}
+	if err := f.AddMember(ctx, room.ID, u); err != nil {
+		t.Fatal(err)
+	}
+	rooms, err = f.Rooms(ctx, u)
+	if err != nil || !has(rooms) {
+		t.Fatalf("after joining: Rooms = %+v, err = %v, missing room %d", rooms, err, room.ID)
+	}
+
+	if name, err := f.UserName(ctx, u); err != nil || name != "itest" {
+		t.Fatalf("UserName = %q, %v", name, err)
+	}
+	if _, err := f.UserName(ctx, 1<<62); !errors.Is(err, domain.ErrUserNotFound) {
+		t.Fatalf("UserName missing: err = %v, want ErrUserNotFound", err)
 	}
 }
