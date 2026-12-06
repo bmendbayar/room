@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -53,7 +54,7 @@ func setup(t *testing.T) *fixture {
 func (f *fixture) user() domain.UserID {
 	f.t.Helper()
 	var id int64
-	err := f.pool.QueryRow(f.t.Context(), `INSERT INTO users (name) VALUES ('itest') RETURNING id`).Scan(&id)
+	err := f.pool.QueryRow(f.t.Context(), `INSERT INTO users (name, password_hash) VALUES ('itest-' || gen_random_uuid(), 'x') RETURNING id`).Scan(&id)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -228,7 +229,7 @@ func TestRoomsAndUserName(t *testing.T) {
 		t.Fatalf("after joining: Rooms = %+v, err = %v, missing room %d", rooms, err, room.ID)
 	}
 
-	if name, err := f.UserName(ctx, u); err != nil || name != "itest" {
+	if name, err := f.UserName(ctx, u); err != nil || !strings.HasPrefix(name, "itest-") {
 		t.Fatalf("UserName = %q, %v", name, err)
 	}
 	if _, err := f.UserName(ctx, 1<<62); !errors.Is(err, domain.ErrUserNotFound) {

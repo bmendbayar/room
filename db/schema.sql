@@ -1,8 +1,10 @@
--- Owned by the future identity context; messaging only reads id and name.
+-- Owned by the identity context; messaging only reads id and name.
 CREATE TABLE IF NOT EXISTS users (
-    id   BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    name TEXT NOT NULL
+    id            BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    name          TEXT NOT NULL,
+    password_hash TEXT NOT NULL
 );
+CREATE UNIQUE INDEX IF NOT EXISTS users_name_lower_idx ON users (lower(name));
 
 CREATE TABLE IF NOT EXISTS rooms (
     id   BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -24,3 +26,10 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 
 CREATE INDEX IF NOT EXISTS messages_room_id_idx ON messages (room_id, id);
+
+-- Only the SHA-256 of the session token is stored, so a leaked table doesn't leak live sessions.
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash BYTEA PRIMARY KEY,
+    user_id    BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at TIMESTAMPTZ NOT NULL
+);

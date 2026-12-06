@@ -14,8 +14,12 @@ import (
 
 type API struct{ repo domain.Repository }
 
+// Authenticator identifies the caller of a request: (id > 0, nil) is a signed-in user,
+// (0, nil) is not signed in, and an error is a failure to find out. The identity context provides it.
+type Authenticator func(*http.Request) (int64, error)
+
 // New returns the HTTP handler for the messaging API.
-func New(repo domain.Repository) http.Handler {
+func New(repo domain.Repository, auth Authenticator) http.Handler {
 	a := &API{repo}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /rooms", a.listRooms)
@@ -26,7 +30,7 @@ func New(repo domain.Repository) http.Handler {
 	mux.HandleFunc("DELETE /rooms/{id}/members/me", a.leave)
 	mux.HandleFunc("POST /rooms/{id}/messages", a.postMessage)
 	mux.HandleFunc("GET /rooms/{id}/messages", a.listMessages)
-	return requireUser(mux)
+	return requireUser(auth, mux)
 }
 
 type roomJSON struct {
@@ -206,13 +210,15 @@ func (a *API) listMessages(w http.ResponseWriter, r *http.Request) {
 
 type userKey struct{}
 
-// shortcut: trusts the X-User-ID header, so any caller can impersonate any user.
-// Fine on localhost only; replace with token verification once identity exists.
-func requireUser(next http.Handler) http.Handler {
+func requireUser(auth Authenticator, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		id, err := strconv.ParseInt(r.Header.Get("X-User-ID"), 10, 64)
-		if err != nil || id <= 0 {
-			writeError(w, http.StatusUnauthorized, "missing or invalid X-User-ID header")
+		id, err := auth(r)
+		if err != nil {
+			fail(w, err)
+			return
+		}
+		if id <= 0 {
+			writeError(w, http.StatusUnauthorized, "not signed in")
 			return
 		}
 		ctx := context.WithValue(r.Context(), userKey{}, domain.UserID(id))

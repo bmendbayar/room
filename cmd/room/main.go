@@ -12,6 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	identityhttp "room/internal/identity/httpapi"
+	identitypg "room/internal/identity/postgres"
 	"room/internal/messaging/httpapi"
 	"room/internal/messaging/postgres"
 )
@@ -27,7 +29,7 @@ func run() error {
 	if url == "" {
 		return fmt.Errorf("DATABASE_URL not set")
 	}
-	// Loopback only by default: requests are identified by a spoofable X-User-ID header.
+	// Loopback only by default: there is no HTTPS yet, so session cookies would travel in clear text.
 	addr := os.Getenv("ADDR")
 	if addr == "" {
 		addr = "localhost:8080"
@@ -52,7 +54,9 @@ func run() error {
 
 	// API under /api, UI at /. shortcut: "web" is relative to the working directory, so run from the repo root; use go:embed to ship one binary.
 	mux := http.NewServeMux()
-	mux.Handle("/api/", http.StripPrefix("/api", httpapi.New(postgres.New(pool))))
+	identity := identityhttp.New(identitypg.New(pool))
+	mux.Handle("/api/auth/", http.StripPrefix("/api", identity))
+	mux.Handle("/api/", http.StripPrefix("/api", httpapi.New(postgres.New(pool), identity.UserID)))
 	mux.Handle("/", http.FileServer(http.Dir("web")))
 
 	srv := &http.Server{

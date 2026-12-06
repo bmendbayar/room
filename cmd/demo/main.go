@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/crypto/bcrypt"
 
 	"room/internal/messaging/domain"
 	"room/internal/messaging/postgres"
@@ -37,8 +38,15 @@ func main() {
 	}
 }
 
+const demoPassword = "demo-password"
+
+// Seeding twice fails on the unique username index; delete the demo users first.
 func newUser(ctx context.Context, pool *pgxpool.Pool, name string) (id domain.UserID, err error) {
-	err = pool.QueryRow(ctx, `INSERT INTO users (name) VALUES ($1) RETURNING id`, name).Scan(&id)
+	hash, err := bcrypt.GenerateFromPassword([]byte(demoPassword), bcrypt.DefaultCost)
+	if err != nil {
+		return 0, err
+	}
+	err = pool.QueryRow(ctx, `INSERT INTO users (name, password_hash) VALUES ($1, $2) RETURNING id`, name, hash).Scan(&id)
 	return
 }
 
@@ -106,7 +114,7 @@ func seed(ctx context.Context, pool *pgxpool.Pool, repo domain.Repository) error
 	// the domain rule should reject this: turuu never joined demo-random
 	err = say(ctx, repo, random, turuu, "let me in")
 	fmt.Println("turuu posting in demo-random is rejected:", errors.Is(err, domain.ErrNotMember))
-	fmt.Printf("seeded users %d,%d and rooms %d,%d\n", turuu, sanchir, general.ID, random.ID)
+	fmt.Printf("seeded users %d,%d (password %q) and rooms %d,%d\n", turuu, sanchir, demoPassword, general.ID, random.ID)
 	return nil
 }
 

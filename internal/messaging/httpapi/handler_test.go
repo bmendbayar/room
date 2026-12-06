@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -43,7 +44,7 @@ func setup(t *testing.T) *env {
 		t.Fatalf("database not reachable (is docker compose up?): %v", err)
 	}
 
-	e := &env{t: t, h: New(postgres.New(pool)), pool: pool}
+	e := &env{t: t, h: New(postgres.New(pool), headerAuth), pool: pool}
 	t.Cleanup(func() {
 		ctx := context.Background() // t.Context() is already cancelled here
 		// Deleting rooms cascades to their members and messages; users go last.
@@ -60,12 +61,21 @@ func setup(t *testing.T) *env {
 func (e *env) user() domain.UserID {
 	e.t.Helper()
 	var id int64
-	err := e.pool.QueryRow(e.t.Context(), `INSERT INTO users (name) VALUES ('itest') RETURNING id`).Scan(&id)
+	err := e.pool.QueryRow(e.t.Context(), `INSERT INTO users (name, password_hash) VALUES ('itest-' || gen_random_uuid(), 'x') RETURNING id`).Scan(&id)
 	if err != nil {
 		e.t.Fatal(err)
 	}
 	e.users = append(e.users, id)
 	return domain.UserID(id)
+}
+
+// headerAuth is a test stand-in for the identity context: it trusts X-User-ID.
+func headerAuth(r *http.Request) (int64, error) {
+	id, err := strconv.ParseInt(r.Header.Get("X-User-ID"), 10, 64)
+	if err != nil || id <= 0 {
+		return 0, nil
+	}
+	return id, nil
 }
 
 // do sends a request as the given user (0 sends no X-User-ID header).
@@ -114,7 +124,7 @@ func (e *env) texts(rec *httptest.ResponseRecorder) []string {
 }
 
 func TestAuthRequired(t *testing.T) {
-	h := New(nil) // every request here is rejected before the repository is touched
+	h := New(nil, headerAuth) // every request here is rejected before the repository is touched
 	for _, id := range []string{"", "abc", "0", "-3"} {
 		req := httptest.NewRequestWithContext(t.Context(), "POST", "/rooms", strings.NewReader(`{"name":"x"}`))
 		if id != "" {
@@ -269,10 +279,19 @@ func TestRoomsAndUsers(t *testing.T) {
 		ID   domain.UserID `json:"id"`
 		Name string        `json:"name"`
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &u); err != nil || u.ID != turuu || u.Name != "itest" {
+	if err := json.Unmarshal(rec.Body.Bytes(), &u); err != nil || u.ID != turuu || !strings.HasPrefix(u.Name, "itest-") {
 		t.Fatalf("user = %+v, err = %v", u, err)
 	}
 
 	e.expect(e.do(turuu, "GET", "/users/"+strconv.FormatInt(1<<62, 10), ""), http.StatusNotFound)
 	e.expect(e.do(turuu, "GET", "/users/abc", ""), http.StatusBadRequest)
+}
+
+func TestAuthFailureIs500(t *testing.T) {
+	h := New(nil, func(*http.Request) (int64, error) { return 0, errors.New("db down") })
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), "GET", "/rooms", nil))
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500", rec.Code)
+	}
 }
