@@ -3,54 +3,89 @@ import * as api from './api.js'
 
 createApp({
   template: `
-    <header>
-      room
-      <template v-if="user"> | {{ names[user] || user }} | <button class="link" @click="signOut">[sign out]</button></template>
-    </header>
-
-    <form v-if="!user" @submit.prevent="signIn">
-      user id: <input v-model="idInput" inputmode="numeric" autofocus>
-      <button>[sign in]</button>
-    </form>
-
-    <main v-else>
-      <nav>
-        <div class="dim">rooms</div>
-        <button v-for="r in rooms" :key="r.id" class="link room" :class="{ sel: current && current.id === r.id }"
-          @click="select(r)">{{ r.name }}</button>
-        <button class="link" @click="newRoom">[+ new room]</button>
-        <button class="link" @click="joinById">[join by id]</button>
-      </nav>
-
-      <section v-if="current">
-        <div class="title">
-          #{{ current.name }} <span class="dim">(id {{ current.id }})</span>
-          <button v-if="!needJoin" class="link" @click="guard(leave)">[leave]</button>
-        </div>
-        <div v-if="needJoin" class="log">
-          not a member. <button class="link" @click="guard(join)">[join]</button>
-        </div>
-        <div v-else ref="logEl" class="log">
-          <div v-for="m in msgs" :key="m.id">
-            <span class="dim">{{ time(m.at) }}</span>
-            <span :class="m.from == user ? 'me' : 'them'">{{ names[m.from] || '#' + m.from }}</span>: {{ m.text }}
+    <div v-if="!user && !booting" class="connect">
+      <form class="window-body" @submit.prevent="signIn(api.login)">
+        <div>
+          <p><b>Connect to Room Messenger</b></p>
+          <div class="fields">
+            <label for="uname">Username</label>
+            <input id="uname" type="text" v-model="username" autocomplete="username" autofocus>
+            <label for="pw">Password</label>
+            <input id="pw" type="password" v-model="password" autocomplete="current-password">
+          </div>
+          <p class="err">{{ status }}</p>
+          <div class="actions">
+            <button>Log in</button>
+            <button type="button" @click="signIn(api.register)">Register</button>
           </div>
         </div>
-        <form v-if="!needJoin" @submit.prevent="send">
-          &gt; <input v-model="text" :disabled="sending" autofocus>
-        </form>
-      </section>
-    </main>
+      </form>
+    </div>
 
-    <footer>{{ status }}</footer>
+    <div v-else-if="user" class="app">
+      <div class="app-body">
+      <div class="toolbar">
+        <button @click="newRoom">New Room</button>
+        <button @click="joinById">Join by ID</button>
+        <span class="grow"></span>
+        <button @click="signOut">Sign Out</button>
+      </div>
+
+      <ul class="tree-view tree window-body has-scrollbar">
+        <li>Room Messenger
+          <ul>
+            <li v-for="r in rooms" :key="r.id">
+              <a href="#" :class="{ sel: current && current.id === r.id }" @click.prevent="select(r)">{{ r.name }}</a>
+              <ul v-if="current && current.id === r.id && !needJoin">
+                <li v-for="id in members" :key="id">{{ names[id] || '#' + id }}<span v-if="id == user"> (you)</span></li>
+              </ul>
+            </li>
+          </ul>
+        </li>
+      </ul>
+
+      <div class="info window-body has-scrollbar">
+        <template v-if="current">
+          <p>Room: <b>{{ current.name }}</b> &nbsp; ID: {{ current.id }}</p>
+          <p v-if="needJoin">Not a member. <button @click="guard(join)">Join</button></p>
+          <template v-else>
+            <p>Members: {{ members.length }}</p>
+            <button @click="guard(leave)">Leave</button>
+          </template>
+        </template>
+        <p v-else class="dim">Select a room.</p>
+      </div>
+
+      <div class="chat window-body">
+        <div class="log has-scrollbar" ref="logEl">
+          <template v-if="current && !needJoin">
+            <div v-for="m in msgs" :key="m.id">
+              &lt;{{ time(m.at) }}&gt; <b :class="m.from == user ? 'me' : 'them'">"{{ names[m.from] || '#' + m.from }}"</b>: {{ m.text }}
+            </div>
+          </template>
+        </div>
+        <form class="composer" @submit.prevent="send">
+          <input type="text" v-model="text" :disabled="sending || !current || needJoin" placeholder="Enter chat message...">
+          <button :disabled="sending || !current || needJoin">Send</button>
+        </form>
+      </div>
+      </div>
+      <div class="status window-body">
+        <span class="grow" :class="{ err: status }">{{ status || 'Connected' }}</span>
+        <span>Signed in as {{ names[user] || user }}</span>
+      </div>
+    </div>
   `,
 
   setup() {
-    const user = ref(localStorage.getItem('user') || '')
-    const idInput = ref('')
+    const user = ref('')
+    const booting = ref(true) // true until /auth/me says whether a session already exists
+    const username = ref('')
+    const password = ref('')
     const rooms = ref([])
     const current = ref(null)
     const msgs = ref([])
+    const members = ref([])
     const needJoin = ref(false)
     const text = ref('')
     const sending = ref(false)
@@ -59,25 +94,25 @@ createApp({
     const logEl = ref(null)
     let timer = null
 
+    const EXPIRED = 'session expired, please log in again'
     const time = (at) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 
     function signOut(why = '') {
       clearInterval(timer)
-      localStorage.removeItem('user')
-      api.setUser('')
+      api.logout().catch(() => {}) // idempotent; the session may already be gone
       user.value = ''
       current.value = null
       rooms.value = []
       status.value = typeof why === 'string' ? why : ''
     }
 
-    // Runs fn; a 401 means the user doesn't exist, so sign out. Other errors go to the status line.
+    // Runs fn; a 401 means the session is gone, so sign out. Other errors go to the status line.
     async function guard(fn) {
       try {
         status.value = ''
         await fn()
       } catch (e) {
-        if (e.status === 401) signOut('unknown user')
+        if (e.status === 401) signOut(EXPIRED)
         else status.value = e.message
       }
     }
@@ -88,21 +123,19 @@ createApp({
       api.userName(id).then((n) => { names[id] = n }).catch(() => {})
     }
 
-    async function signIn() {
-      const id = idInput.value.trim()
-      if (!/^\d+$/.test(id)) { status.value = 'user id must be a number'; return }
-      api.setUser(id)
+    // auth is api.login or api.register; both return {id, name} and set the session cookie.
+    async function signIn(auth) {
+      let u
       try {
-        names[id] = await api.userName(id)
+        u = await auth(username.value.trim(), password.value)
       } catch (e) {
-        api.setUser('')
-        status.value = e.status === 404 ? 'unknown user' : e.message
+        status.value = e.message
         return
       }
+      const id = String(u.id)
+      names[id] = u.name
       user.value = id
-      localStorage.setItem('user', id)
-      idInput.value = ''
-      status.value = ''
+      username.value = password.value = status.value = ''
       await guard(loadRooms)
     }
 
@@ -112,17 +145,19 @@ createApp({
       const room = current.value
       if (!room) return
       try {
-        const list = await api.messages(room.id)
+        const [list, info] = await Promise.all([api.messages(room.id), api.room(room.id)])
         if (current.value !== room) return // switched rooms meanwhile
         needJoin.value = false
         msgs.value = list.reverse() // API returns newest first
+        members.value = info.members
         list.forEach((m) => loadName(m.from))
+        info.members.forEach(loadName)
         await nextTick()
         if (logEl.value) logEl.value.scrollTop = logEl.value.scrollHeight
       } catch (e) {
         if (current.value !== room) return
-        if (e.status === 403) { needJoin.value = true; msgs.value = [] } // not a member
-        else if (e.status === 401) signOut('unknown user')
+        if (e.status === 403) { needJoin.value = true; msgs.value = []; members.value = [] } // not a member
+        else if (e.status === 401) signOut(EXPIRED)
         else status.value = e.message
       }
     }
@@ -130,6 +165,7 @@ createApp({
     function select(room) {
       current.value = room
       msgs.value = []
+      members.value = []
       needJoin.value = false
       clearInterval(timer)
       poll()
@@ -179,9 +215,14 @@ createApp({
       await poll()
     }
 
-    if (user.value) { api.setUser(user.value); loadName(user.value); guard(loadRooms) }
+    // Restore the session after a reload; a 401 just means "show the login form".
+    api.me().then((u) => {
+      names[u.id] = u.name
+      user.value = String(u.id)
+      return guard(loadRooms)
+    }).catch(() => {}).finally(() => { booting.value = false })
 
-    return { user, idInput, rooms, current, msgs, needJoin, text, sending, status, names, logEl,
+    return { api, user, booting, username, password, rooms, current, msgs, members, needJoin, text, sending, status, names, logEl,
       time, signOut, signIn, select, newRoom, joinById, send, guard, join, leave }
   },
 }).mount('#app')
