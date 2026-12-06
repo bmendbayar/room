@@ -172,8 +172,28 @@ func TestMessagingFlow(t *testing.T) {
 		t.Fatalf("before newest = %v, want %v", got, want)
 	}
 
+	// the member list is members only
+	e.expect(e.do(sanchir, "GET", room, ""), http.StatusForbidden)
+	members := func() []domain.UserID {
+		rec := e.do(turuu, "GET", room, "")
+		e.expect(rec, http.StatusOK)
+		var got struct {
+			Members []domain.UserID `json:"members"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+			t.Fatal(err)
+		}
+		return got.Members
+	}
+	if got, want := members(), []domain.UserID{turuu}; !slices.Equal(got, want) {
+		t.Fatalf("members = %v, want %v", got, want)
+	}
+
 	// once sanchir joins he can read the whole history
 	e.expect(e.do(sanchir, "PUT", room+"/members/me", ""), http.StatusNoContent)
+	if got, want := members(), []domain.UserID{turuu, sanchir}; !slices.Equal(got, want) {
+		t.Fatalf("members = %v, want %v", got, want)
+	}
 	if got := e.texts(e.do(sanchir, "GET", room+"/messages", "")); len(got) != 3 {
 		t.Fatalf("sanchir sees %v, want 3 messages", got)
 	}
@@ -200,6 +220,7 @@ func TestBadRequests(t *testing.T) {
 		want         int
 	}{
 		{"room id is not a number", turuu, "GET", "/rooms/abc/messages", "", 400},
+		{"get missing room", turuu, "GET", missing, "", 404},
 		{"list in missing room", turuu, "GET", missing + "/messages", "", 404},
 		{"join missing room", turuu, "PUT", missing + "/members/me", "", 404},
 		{"post in missing room", turuu, "POST", missing + "/messages", `{"text":"x"}`, 404},

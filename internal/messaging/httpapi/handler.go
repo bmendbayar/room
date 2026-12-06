@@ -21,6 +21,7 @@ func New(repo domain.Repository) http.Handler {
 	mux.HandleFunc("GET /rooms", a.listRooms)
 	mux.HandleFunc("GET /users/{id}", a.getUser)
 	mux.HandleFunc("POST /rooms", a.createRoom)
+	mux.HandleFunc("GET /rooms/{id}", a.getRoom)
 	mux.HandleFunc("PUT /rooms/{id}/members/me", a.join)
 	mux.HandleFunc("DELETE /rooms/{id}/members/me", a.leave)
 	mux.HandleFunc("POST /rooms/{id}/messages", a.postMessage)
@@ -73,6 +74,28 @@ func (a *API) listRooms(w http.ResponseWriter, r *http.Request) {
 		out[i] = roomJSON{room.ID, room.Name}
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// getRoom is members only, like the message list, so outsiders can't see who is in a room.
+func (a *API) getRoom(w http.ResponseWriter, r *http.Request) {
+	id, ok := roomID(w, r)
+	if !ok {
+		return
+	}
+	room, err := a.repo.Room(r.Context(), id)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if !room.IsMember(userOf(r)) {
+		fail(w, domain.ErrNotMember)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		ID      domain.RoomID   `json:"id"`
+		Name    string          `json:"name"`
+		Members []domain.UserID `json:"members"`
+	}{room.ID, room.Name, room.Members})
 }
 
 func (a *API) getUser(w http.ResponseWriter, r *http.Request) {
