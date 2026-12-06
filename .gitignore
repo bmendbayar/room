@@ -1,1 +1,5 @@
 .env
+docs/
+CLAUDE.md
+graphify-out/
+USAGE.md
