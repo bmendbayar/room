@@ -13,7 +13,7 @@ async function call(method, path, body) {
 export const rooms = () => call('GET', '/rooms')
 export const room = (id) => call('GET', `/rooms/${id}`)
 export const createRoom = (name) => call('POST', '/rooms', { name })
-export const join = (id) => call('PUT', `/rooms/${id}/members/me`)
+export const join = (id, code) => call('PUT', `/rooms/${id}/members/me`, { code })
 export const leave = (id) => call('DELETE', `/rooms/${id}/members/me`)
 export const messages = (id) => call('GET', `/rooms/${id}/messages?limit=50`)
 export const post = (id, text) => call('POST', `/rooms/${id}/messages`, { text })

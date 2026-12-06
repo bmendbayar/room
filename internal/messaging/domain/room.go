@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"crypto/subtle"
 	"errors"
 	"slices"
 	"strings"
@@ -26,12 +27,15 @@ type Room struct {
 	ID      RoomID
 	Name    string
 	Members []UserID
+	// InviteCode is a secret set by the database; joining a room needs it.
+	InviteCode string
 }
 
 var (
 	ErrEmptyName    = errors.New("room name can't be empty")
 	ErrNotMember    = errors.New("user is not a member of the room")
 	ErrEmptyMessage = errors.New("can't have an empty message")
+	ErrBadInvite    = errors.New("invalid invite code")
 )
 
 func NewRoom(name string) (*Room, error) {
@@ -44,6 +48,14 @@ func NewRoom(name string) (*Room, error) {
 
 func (r *Room) IsMember(u UserID) bool {
 	return slices.Contains(r.Members, u)
+}
+
+// CanJoin lets existing members through (joining stays idempotent); anyone else needs the invite code.
+func (r *Room) CanJoin(u UserID, code string) error {
+	if r.IsMember(u) || subtle.ConstantTimeCompare([]byte(code), []byte(r.InviteCode)) == 1 && r.InviteCode != "" {
+		return nil
+	}
+	return ErrBadInvite
 }
 
 func (r *Room) Join(u UserID) {

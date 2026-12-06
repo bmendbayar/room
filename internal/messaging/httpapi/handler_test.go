@@ -26,6 +26,7 @@ type env struct {
 	h     http.Handler
 	rooms []int64
 	users []int64
+	codes map[domain.RoomID]string // invite codes of the rooms e.room created
 	pool  *pgxpool.Pool
 }
 
@@ -44,7 +45,7 @@ func setup(t *testing.T) *env {
 		t.Fatalf("database not reachable (is docker compose up?): %v", err)
 	}
 
-	e := &env{t: t, h: New(postgres.New(pool), headerAuth), pool: pool}
+	e := &env{t: t, h: New(postgres.New(pool), headerAuth), pool: pool, codes: map[domain.RoomID]string{}}
 	t.Cleanup(func() {
 		ctx := context.Background() // t.Context() is already cancelled here
 		// Deleting rooms cascades to their members and messages; users go last.
@@ -101,12 +102,22 @@ func (e *env) room(user domain.UserID, name string) domain.RoomID {
 	e.t.Helper()
 	rec := e.do(user, "POST", "/rooms", fmt.Sprintf(`{"name":%q}`, name))
 	e.expect(rec, http.StatusCreated)
-	var got roomJSON
-	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || got.ID == 0 || got.Name != name {
+	var got struct {
+		roomJSON
+		InviteCode string `json:"invite_code"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || got.ID == 0 || got.Name != name || got.InviteCode == "" {
 		e.t.Fatalf("room = %+v, err = %v", got, err)
 	}
 	e.rooms = append(e.rooms, int64(got.ID))
+	e.codes[got.ID] = got.InviteCode
 	return got.ID
+}
+
+// join sends PUT /rooms/{id}/members/me with the room's real invite code.
+func (e *env) join(user domain.UserID, id domain.RoomID) *httptest.ResponseRecorder {
+	e.t.Helper()
+	return e.do(user, "PUT", fmt.Sprintf("/rooms/%d/members/me", id), fmt.Sprintf(`{"code":%q}`, e.codes[id]))
 }
 
 func (e *env) texts(rec *httptest.ResponseRecorder) []string {
@@ -141,10 +152,16 @@ func TestAuthRequired(t *testing.T) {
 func TestMessagingFlow(t *testing.T) {
 	e := setup(t)
 	turuu, sanchir := e.user(), e.user()
-	room := fmt.Sprintf("/rooms/%d", e.room(turuu, "itest"))
+	id := e.room(turuu, "itest")
+	room := fmt.Sprintf("/rooms/%d", id)
 
-	e.expect(e.do(turuu, "PUT", room+"/members/me", ""), http.StatusNoContent)
-	e.expect(e.do(turuu, "PUT", room+"/members/me", ""), http.StatusNoContent) // joining twice is fine
+	e.expect(e.join(turuu, id), http.StatusNoContent)
+	e.expect(e.join(turuu, id), http.StatusNoContent) // joining twice is fine
+	// a member can re-join without the code; an outsider can't join with none or a wrong one
+	e.expect(e.do(turuu, "PUT", room+"/members/me", "{}"), http.StatusNoContent)
+	e.expect(e.do(sanchir, "PUT", room+"/members/me", "{}"), http.StatusForbidden)
+	e.expect(e.do(sanchir, "PUT", room+"/members/me", `{"code":"wrong"}`), http.StatusForbidden)
+	e.expect(e.do(sanchir, "GET", room+"/messages", ""), http.StatusForbidden) // still not a member
 
 	// an empty room lists as [] and not null
 	rec := e.do(turuu, "GET", room+"/messages", "")
@@ -200,7 +217,7 @@ func TestMessagingFlow(t *testing.T) {
 	}
 
 	// once sanchir joins he can read the whole history
-	e.expect(e.do(sanchir, "PUT", room+"/members/me", ""), http.StatusNoContent)
+	e.expect(e.join(sanchir, id), http.StatusNoContent)
 	if got, want := members(), []domain.UserID{turuu, sanchir}; !slices.Equal(got, want) {
 		t.Fatalf("members = %v, want %v", got, want)
 	}
@@ -217,8 +234,10 @@ func TestMessagingFlow(t *testing.T) {
 func TestBadRequests(t *testing.T) {
 	e := setup(t)
 	turuu := e.user()
-	room := fmt.Sprintf("/rooms/%d", e.room(turuu, "itest"))
-	e.expect(e.do(turuu, "PUT", room+"/members/me", ""), http.StatusNoContent)
+	id := e.room(turuu, "itest")
+	room := fmt.Sprintf("/rooms/%d", id)
+	e.expect(e.join(turuu, id), http.StatusNoContent)
+	code := fmt.Sprintf(`{"code":%q}`, e.codes[id])
 	missing := "/rooms/" + strconv.FormatInt(1<<62, 10)
 	ghost := domain.UserID(1 << 62) // a caller that isn't in the users table
 
@@ -232,9 +251,10 @@ func TestBadRequests(t *testing.T) {
 		{"room id is not a number", turuu, "GET", "/rooms/abc/messages", "", 400},
 		{"get missing room", turuu, "GET", missing, "", 404},
 		{"list in missing room", turuu, "GET", missing + "/messages", "", 404},
-		{"join missing room", turuu, "PUT", missing + "/members/me", "", 404},
+		{"join missing room", turuu, "PUT", missing + "/members/me", code, 404},
+		{"join body is not JSON", turuu, "PUT", room + "/members/me", "{", 400},
 		{"post in missing room", turuu, "POST", missing + "/messages", `{"text":"x"}`, 404},
-		{"caller does not exist", ghost, "PUT", room + "/members/me", "", 401},
+		{"caller does not exist", ghost, "PUT", room + "/members/me", code, 401},
 		{"room body is not JSON", turuu, "POST", "/rooms", "{", 400},
 		{"room name is blank", turuu, "POST", "/rooms", `{"name":"  "}`, 400},
 		{"message body is not JSON", turuu, "POST", room + "/messages", "{", 400},
@@ -268,7 +288,7 @@ func TestRoomsAndUsers(t *testing.T) {
 	if rooms := list(turuu); slices.Contains(rooms, roomJSON{id, "itest"}) {
 		t.Fatalf("rooms = %+v, lists %d before joining", rooms, id)
 	}
-	e.expect(e.do(turuu, "PUT", fmt.Sprintf("/rooms/%d/members/me", id), ""), http.StatusNoContent)
+	e.expect(e.join(turuu, id), http.StatusNoContent)
 	if rooms := list(turuu); !slices.Contains(rooms, roomJSON{id, "itest"}) {
 		t.Fatalf("rooms = %+v, missing %d", rooms, id)
 	}

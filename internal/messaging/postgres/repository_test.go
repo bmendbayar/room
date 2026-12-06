@@ -101,6 +101,9 @@ func TestCreateAndLoadRoom(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if created.InviteCode == "" || got.InviteCode != created.InviteCode {
+		t.Fatalf("invite code: created %q, loaded %q", created.InviteCode, got.InviteCode)
+	}
 	if got.ID != created.ID || got.Name != "itest" || len(got.Members) != 0 {
 		t.Fatalf("got %+v", got)
 	}

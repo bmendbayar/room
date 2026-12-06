@@ -50,6 +50,7 @@ createApp({
           <p v-if="needJoin">Not a member. <button @click="guard(join)">Join</button></p>
           <template v-else>
             <p>Members: {{ members.length }}</p>
+            <p>Invite code: <b>{{ invite }}</b></p>
             <button @click="guard(leave)">Leave</button>
           </template>
         </template>
@@ -87,6 +88,7 @@ createApp({
     const msgs = ref([])
     const members = ref([])
     const needJoin = ref(false)
+    const invite = ref('')
     const text = ref('')
     const sending = ref(false)
     const status = ref('')
@@ -150,6 +152,7 @@ createApp({
         needJoin.value = false
         msgs.value = list.reverse() // API returns newest first
         members.value = info.members
+        invite.value = info.invite_code
         list.forEach((m) => loadName(m.from))
         info.members.forEach(loadName)
         await nextTick()
@@ -173,7 +176,13 @@ createApp({
       timer = setInterval(poll, 2000)
     }
 
-    const join = async () => { await api.join(current.value.id); await loadRooms(); await poll() }
+    const join = async () => {
+      const code = prompt('invite code')?.trim()
+      if (!code) return
+      await api.join(current.value.id, code)
+      await loadRooms()
+      await poll()
+    }
     // The room list only shows joined rooms, so leaving closes the room.
     const leave = async () => {
       await api.leave(current.value.id)
@@ -187,8 +196,10 @@ createApp({
       const id = prompt('room id')?.trim()
       if (!id) return
       if (!/^\d+$/.test(id)) { status.value = 'room id must be a number'; return }
+      const code = prompt('invite code')?.trim()
+      if (!code) return
       await guard(async () => {
-        await api.join(id)
+        await api.join(id, code)
         await loadRooms()
         select(rooms.value.find((r) => String(r.id) === id))
       })
@@ -199,7 +210,7 @@ createApp({
       if (!name) return
       await guard(async () => {
         const room = await api.createRoom(name) // creating doesn't join, so join explicitly
-        await api.join(room.id)
+        await api.join(room.id, room.invite_code)
         await loadRooms()
         select(room)
       })
@@ -222,7 +233,7 @@ createApp({
       return guard(loadRooms)
     }).catch(() => {}).finally(() => { booting.value = false })
 
-    return { api, user, booting, username, password, rooms, current, msgs, members, needJoin, text, sending, status, names, logEl,
+    return { api, user, booting, username, password, rooms, current, msgs, members, needJoin, invite, text, sending, status, names, logEl,
       time, signOut, signIn, select, newRoom, joinById, send, guard, join, leave }
   },
 }).mount('#app')

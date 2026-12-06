@@ -64,7 +64,10 @@ func (a *API) createRoom(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, roomJSON{room.ID, room.Name})
+	writeJSON(w, http.StatusCreated, struct {
+		roomJSON
+		InviteCode string `json:"invite_code"`
+	}{roomJSON{room.ID, room.Name}, room.InviteCode})
 }
 
 func (a *API) listRooms(w http.ResponseWriter, r *http.Request) {
@@ -99,7 +102,8 @@ func (a *API) getRoom(w http.ResponseWriter, r *http.Request) {
 		ID      domain.RoomID   `json:"id"`
 		Name    string          `json:"name"`
 		Members []domain.UserID `json:"members"`
-	}{room.ID, room.Name, room.Members})
+		Invite  string          `json:"invite_code"`
+	}{room.ID, room.Name, room.Members, room.InviteCode})
 }
 
 func (a *API) getUser(w http.ResponseWriter, r *http.Request) {
@@ -123,6 +127,21 @@ func (a *API) getUser(w http.ResponseWriter, r *http.Request) {
 func (a *API) join(w http.ResponseWriter, r *http.Request) {
 	id, ok := roomID(w, r)
 	if !ok {
+		return
+	}
+	var req struct {
+		Code string `json:"code"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	room, err := a.repo.Room(r.Context(), id)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if err := room.CanJoin(userOf(r), req.Code); err != nil {
+		fail(w, err)
 		return
 	}
 	if err := a.repo.AddMember(r.Context(), id, userOf(r)); err != nil {
@@ -264,6 +283,7 @@ var statuses = []struct {
 	{domain.ErrEmptyName, http.StatusBadRequest},
 	{domain.ErrEmptyMessage, http.StatusBadRequest},
 	{domain.ErrNotMember, http.StatusForbidden},
+	{domain.ErrBadInvite, http.StatusForbidden},
 	{domain.ErrRoomNotFound, http.StatusNotFound},
 	{domain.ErrUserNotFound, http.StatusUnauthorized},
 }

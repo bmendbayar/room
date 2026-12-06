@@ -10,6 +10,8 @@ CREATE TABLE IF NOT EXISTS rooms (
     id   BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     name TEXT NOT NULL
 );
+-- Joining needs this secret; the volatile default gives each existing room its own code.
+ALTER TABLE rooms ADD COLUMN IF NOT EXISTS invite_code TEXT NOT NULL DEFAULT gen_random_uuid()::text;
 
 CREATE TABLE IF NOT EXISTS room_members (
     room_id BIGINT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,

@@ -59,3 +59,26 @@ func TestPost(t *testing.T) {
 		t.Fatalf("err = %v, want ErrNotMember", err)
 	}
 }
+
+func TestCanJoin(t *testing.T) {
+	r, _ := NewRoom("general")
+	r.InviteCode = "secret"
+	r.Join(turuu)
+
+	if err := r.CanJoin(sanchir, "secret"); err != nil {
+		t.Fatalf("right code: err = %v", err)
+	}
+	for _, code := range []string{"", "wrong"} {
+		if err := r.CanJoin(sanchir, code); err != ErrBadInvite {
+			t.Fatalf("code %q: err = %v, want ErrBadInvite", code, err)
+		}
+	}
+	if err := r.CanJoin(turuu, ""); err != nil { // members don't need the code again
+		t.Fatalf("member: err = %v", err)
+	}
+
+	r.InviteCode = "" // a room without a code is never open
+	if err := r.CanJoin(sanchir, ""); err != ErrBadInvite {
+		t.Fatalf("empty code on empty invite: err = %v, want ErrBadInvite", err)
+	}
+}

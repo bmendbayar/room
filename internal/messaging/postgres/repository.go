@@ -34,8 +34,8 @@ func fkError(err error) error {
 
 func (r *Repository) CreateRoom(ctx context.Context, room *domain.Room) error {
 	err := r.pool.
-		QueryRow(ctx, `INSERT INTO rooms (name) VALUES ($1) RETURNING id`, room.Name).
-		Scan(&room.ID)
+		QueryRow(ctx, `INSERT INTO rooms (name) VALUES ($1) RETURNING id, invite_code`, room.Name).
+		Scan(&room.ID, &room.InviteCode)
 	if err != nil {
 		return fmt.Errorf("create room: %w", err)
 	}
@@ -45,8 +45,8 @@ func (r *Repository) CreateRoom(ctx context.Context, room *domain.Room) error {
 func (r *Repository) Room(ctx context.Context, id domain.RoomID) (*domain.Room, error) {
 	room := &domain.Room{ID: id}
 	err := r.pool.
-		QueryRow(ctx, `SELECT name FROM rooms WHERE id = $1`, id).
-		Scan(&room.Name)
+		QueryRow(ctx, `SELECT name, invite_code FROM rooms WHERE id = $1`, id).
+		Scan(&room.Name, &room.InviteCode)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, domain.ErrRoomNotFound
 	}
