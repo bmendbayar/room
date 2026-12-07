@@ -239,3 +239,40 @@ func TestRoomsAndUserName(t *testing.T) {
 		t.Fatalf("UserName missing: err = %v, want ErrUserNotFound", err)
 	}
 }
+
+func TestAdminsAndBans(t *testing.T) {
+	f := setup(t)
+	ctx := t.Context()
+	a, b := f.user(), f.user()
+
+	room, _ := domain.NewRoom("itest")
+	room.Join(a)
+	room.Join(b)
+	room.Admins = []domain.UserID{a}
+	if err := f.CreateRoom(ctx, room); err != nil {
+		t.Fatal(err)
+	}
+	f.rooms = append(f.rooms, int64(room.ID))
+
+	got, err := f.Room(ctx, room.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got.Members, []domain.UserID{a, b}) || !slices.Equal(got.Admins, []domain.UserID{a}) || len(got.Banned) != 0 {
+		t.Fatalf("got members %v admins %v banned %v", got.Members, got.Admins, got.Banned)
+	}
+
+	for range 2 { // banning twice must not fail
+		if err := f.Ban(ctx, room.ID, b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, _ = f.Room(ctx, room.ID)
+	if !slices.Equal(got.Members, []domain.UserID{a}) || !slices.Equal(got.Banned, []domain.UserID{b}) {
+		t.Fatalf("after ban: members %v banned %v", got.Members, got.Banned)
+	}
+
+	if err := f.Ban(ctx, room.ID, 1<<62); !errors.Is(err, domain.ErrUserNotFound) {
+		t.Fatalf("unknown user: err = %v, want ErrUserNotFound", err)
+	}
+}

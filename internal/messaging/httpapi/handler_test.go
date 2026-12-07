@@ -284,13 +284,16 @@ func TestRoomsAndUsers(t *testing.T) {
 		}
 		return rooms
 	}
-	// only joined rooms are listed
-	if rooms := list(turuu); slices.Contains(rooms, roomJSON{id, "itest"}) {
+	// only joined rooms are listed; the creator is already in
+	sanchir := e.user()
+	if rooms := list(sanchir); slices.Contains(rooms, roomJSON{id, "itest"}) {
 		t.Fatalf("rooms = %+v, lists %d before joining", rooms, id)
 	}
-	e.expect(e.join(turuu, id), http.StatusNoContent)
-	if rooms := list(turuu); !slices.Contains(rooms, roomJSON{id, "itest"}) {
-		t.Fatalf("rooms = %+v, missing %d", rooms, id)
+	e.expect(e.join(sanchir, id), http.StatusNoContent)
+	for _, u := range []domain.UserID{turuu, sanchir} {
+		if rooms := list(u); !slices.Contains(rooms, roomJSON{id, "itest"}) {
+			t.Fatalf("rooms = %+v, missing %d", rooms, id)
+		}
 	}
 
 	rec := e.do(turuu, "GET", fmt.Sprintf("/users/%d", turuu), "")
@@ -313,5 +316,47 @@ func TestAuthFailureIs500(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), "GET", "/rooms", nil))
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500", rec.Code)
+	}
+}
+
+func TestKickAndBan(t *testing.T) {
+	e := setup(t)
+	admin, bob, carol := e.user(), e.user(), e.user()
+	id := e.room(admin, "itest")
+	room := fmt.Sprintf("/rooms/%d", id)
+	e.expect(e.do(admin, "GET", room+"/messages", ""), http.StatusOK) // creator is already a member
+	e.expect(e.join(bob, id), http.StatusNoContent)
+	e.expect(e.join(carol, id), http.StatusNoContent)
+
+	kick := func(by, target domain.UserID) *httptest.ResponseRecorder {
+		return e.do(by, "DELETE", fmt.Sprintf("%s/members/%d", room, target), "")
+	}
+	ban := func(by, target domain.UserID) *httptest.ResponseRecorder {
+		return e.do(by, "PUT", fmt.Sprintf("%s/bans/%d", room, target), "")
+	}
+
+	e.expect(kick(bob, carol), http.StatusForbidden) // not an admin
+	e.expect(ban(bob, carol), http.StatusForbidden)
+	e.expect(kick(admin, admin), http.StatusForbidden) // can't remove an admin, even yourself
+
+	e.expect(kick(admin, bob), http.StatusNoContent)
+	e.expect(kick(admin, bob), http.StatusNoContent) // idempotent
+	e.expect(e.do(bob, "GET", room+"/messages", ""), http.StatusForbidden)
+	e.expect(e.join(bob, id), http.StatusNoContent) // a kick isn't a ban
+
+	e.expect(ban(admin, bob), http.StatusNoContent)
+	e.expect(ban(admin, bob), http.StatusNoContent)
+	e.expect(e.do(bob, "GET", room+"/messages", ""), http.StatusForbidden)
+	e.expect(e.join(bob, id), http.StatusForbidden)  // banned, even with the right code
+	e.expect(kick(bob, carol), http.StatusForbidden) // a banned user is no longer a member
+
+	e.expect(ban(admin, 1<<62), http.StatusNotFound)
+	e.expect(e.do(admin, "PUT", room+"/bans/abc", ""), http.StatusBadRequest)
+
+	rec := e.do(admin, "GET", room, "")
+	e.expect(rec, http.StatusOK)
+	var info struct{ Admins []domain.UserID }
+	if err := json.Unmarshal(rec.Body.Bytes(), &info); err != nil || !slices.Equal(info.Admins, []domain.UserID{admin}) {
+		t.Fatalf("admins = %v, err = %v", info.Admins, err)
 	}
 }

@@ -13,19 +13,20 @@ body { background: #f0f0f0; font: var(--w7-font); }
 .app { height: 100%; margin: 0; display: flex; flex-direction: column; }
 .app-body {
   flex: 1; min-height: 0; display: grid; gap: 4px; padding: 4px;
-  grid-template: "bar bar" auto "tree info" 35% "chat chat" 1fr / 260px 1fr;
+  grid-template: "bar bar" auto "tree info" 35% "chat chat" 1fr / 1fr 1fr;
 }
 .toolbar { grid-area: bar; display: flex; align-items: center; gap: 6px; }
 .grow { flex: 1; }
 .app-body > .window-body { margin: 0; overflow: auto; }
 .status { display: flex; gap: 12px; padding: 2px 6px; margin: 0 4px 4px; }
 .tree { grid-area: tree; margin: 0; }
-.info { grid-area: info; padding: 8px; }
+.info { grid-area: info; padding: 8px; overflow-wrap: anywhere; }
 .chat { grid-area: chat; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
 .log { flex: 1; overflow-y: auto; padding: 4px 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .composer { display: flex; gap: 4px; padding: 4px; }
 .composer input { flex: 1; }
 
+.tree li button { min-width: 0; min-height: 0; padding: 0 6px; margin-left: 4px; } /* size only: Kick/Ban stay on the member row */
 .tree a { color: inherit; text-decoration: none; }
 .tree a.sel { background: #cde; font-weight: bold; }
 .me { color: #00c; }

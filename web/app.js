@@ -1,4 +1,4 @@
-import { createApp, ref, reactive, nextTick } from './vendor/vue.esm-browser.prod.js'
+import { createApp, ref, reactive, computed, nextTick } from './vendor/vue.esm-browser.prod.js'
 import * as api from './api.js'
 
 createApp({
@@ -26,7 +26,7 @@ createApp({
       <div class="app-body">
       <div class="toolbar">
         <button @click="newRoom">New Room</button>
-        <button @click="joinById">Join by ID</button>
+        <button @click="joinByInvite">Join by Invite</button>
         <span class="grow"></span>
         <button @click="signOut">Sign Out</button>
       </div>
@@ -37,7 +37,12 @@ createApp({
             <li v-for="r in rooms" :key="r.id">
               <a href="#" :class="{ sel: current && current.id === r.id }" @click.prevent="select(r)">{{ r.name }}</a>
               <ul v-if="current && current.id === r.id && !needJoin">
-                <li v-for="id in members" :key="id">{{ names[id] || '#' + id }}<span v-if="id == user"> (you)</span></li>
+                <li v-for="id in members" :key="id">{{ names[id] || '#' + id }}<span v-if="id == user"> (you)</span><span v-if="admins.includes(id)"> (admin)</span>
+                  <template v-if="iAmAdmin && !admins.includes(id)">
+                    <button @click="guard(() => kick(id))">Kick</button>
+                    <button @click="guard(() => ban(id))">Ban</button>
+                  </template>
+                </li>
               </ul>
             </li>
           </ul>
@@ -50,7 +55,7 @@ createApp({
           <p v-if="needJoin">Not a member. <button @click="guard(join)">Join</button></p>
           <template v-else>
             <p>Members: {{ members.length }}</p>
-            <p>Invite code: <b>{{ invite }}</b></p>
+            <p>Invite: <b>{{ current.id }}:{{ invite }}</b></p>
             <button @click="guard(leave)">Leave</button>
           </template>
         </template>
@@ -87,6 +92,7 @@ createApp({
     const current = ref(null)
     const msgs = ref([])
     const members = ref([])
+    const admins = ref([])
     const needJoin = ref(false)
     const invite = ref('')
     const text = ref('')
@@ -152,6 +158,7 @@ createApp({
         needJoin.value = false
         msgs.value = list.reverse() // API returns newest first
         members.value = info.members
+        admins.value = info.admins
         invite.value = info.invite_code
         list.forEach((m) => loadName(m.from))
         info.members.forEach(loadName)
@@ -159,7 +166,7 @@ createApp({
         if (logEl.value) logEl.value.scrollTop = logEl.value.scrollHeight
       } catch (e) {
         if (current.value !== room) return
-        if (e.status === 403) { needJoin.value = true; msgs.value = []; members.value = [] } // not a member
+        if (e.status === 403) { needJoin.value = true; msgs.value = []; members.value = []; admins.value = []; loadRooms().catch(() => {}) } // not a member (or kicked): drop it from the list
         else if (e.status === 401) signOut(EXPIRED)
         else status.value = e.message
       }
@@ -177,10 +184,17 @@ createApp({
     }
 
     const join = async () => {
-      const code = prompt('invite code')?.trim()
+      const code = prompt('invite (room-id:code)')?.trim().replace(/^\d+:/, '') // the room is already known
       if (!code) return
       await api.join(current.value.id, code)
       await loadRooms()
+      await poll()
+    }
+    const iAmAdmin = computed(() => admins.value.includes(Number(user.value)))
+    const kick = async (id) => { await api.kick(current.value.id, id); await poll() }
+    const ban = async (id) => {
+      if (!confirm('Ban ' + (names[id] || '#' + id) + '? They cannot rejoin, even with the invite code.')) return
+      await api.ban(current.value.id, id)
       await poll()
     }
     // The room list only shows joined rooms, so leaving closes the room.
@@ -191,13 +205,13 @@ createApp({
       await loadRooms()
     }
 
-    // The list shows only joined rooms, so other rooms are joined by their id.
-    async function joinById() {
-      const id = prompt('room id')?.trim()
-      if (!id) return
-      if (!/^\d+$/.test(id)) { status.value = 'room id must be a number'; return }
-      const code = prompt('invite code')?.trim()
-      if (!code) return
+    // The list shows only joined rooms, so other rooms are joined with an invite: "<room id>:<code>".
+    async function joinByInvite() {
+      const invite = prompt('invite (room-id:code)')?.trim()
+      if (!invite) return
+      const m = /^(\d+):(\S+)$/.exec(invite)
+      if (!m) { status.value = 'invite must look like 12:abcd-...'; return }
+      const [, id, code] = m
       await guard(async () => {
         await api.join(id, code)
         await loadRooms()
@@ -209,8 +223,7 @@ createApp({
       const name = prompt('room name')?.trim()
       if (!name) return
       await guard(async () => {
-        const room = await api.createRoom(name) // creating doesn't join, so join explicitly
-        await api.join(room.id, room.invite_code)
+        const room = await api.createRoom(name) // the server makes the creator a member and admin
         await loadRooms()
         select(room)
       })
@@ -233,7 +246,7 @@ createApp({
       return guard(loadRooms)
     }).catch(() => {}).finally(() => { booting.value = false })
 
-    return { api, user, booting, username, password, rooms, current, msgs, members, needJoin, invite, text, sending, status, names, logEl,
-      time, signOut, signIn, select, newRoom, joinById, send, guard, join, leave }
+    return { api, user, booting, username, password, rooms, current, msgs, members, admins, iAmAdmin, needJoin, invite, text, sending, status, names, logEl,
+      time, signOut, signIn, select, newRoom, joinByInvite, send, guard, join, leave, kick, ban }
   },
 }).mount('#app')

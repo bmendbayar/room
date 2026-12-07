@@ -33,10 +33,25 @@ func fkError(err error) error {
 }
 
 func (r *Repository) CreateRoom(ctx context.Context, room *domain.Room) error {
-	err := r.pool.
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("create room: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after Commit
+	err = tx.
 		QueryRow(ctx, `INSERT INTO rooms (name) VALUES ($1) RETURNING id, invite_code`, room.Name).
 		Scan(&room.ID, &room.InviteCode)
 	if err != nil {
+		return fmt.Errorf("create room: %w", err)
+	}
+	for _, u := range room.Members {
+		_, err := tx.Exec(ctx, `INSERT INTO room_members (room_id, user_id, admin) VALUES ($1, $2, $3)`,
+			room.ID, u, room.IsAdmin(u))
+		if err != nil {
+			return fmt.Errorf("create room: %w", fkError(err))
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("create room: %w", err)
 	}
 	return nil
@@ -55,13 +70,33 @@ func (r *Repository) Room(ctx context.Context, id domain.RoomID) (*domain.Room, 
 	}
 
 	rows, err := r.pool.
-		Query(ctx, `SELECT user_id FROM room_members WHERE room_id = $1 ORDER BY user_id`, id)
+		Query(ctx, `SELECT user_id, admin FROM room_members WHERE room_id = $1 ORDER BY user_id`, id)
 	if err != nil {
 		return nil, fmt.Errorf("load members: %w", err)
 	}
-	room.Members, err = pgx.CollectRows(rows, pgx.RowTo[domain.UserID])
-	if err != nil {
+	defer rows.Close()
+	for rows.Next() {
+		var u domain.UserID
+		var admin bool
+		if err := rows.Scan(&u, &admin); err != nil {
+			return nil, fmt.Errorf("load members: %w", err)
+		}
+		room.Members = append(room.Members, u)
+		if admin {
+			room.Admins = append(room.Admins, u)
+		}
+	}
+	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("load members: %w", err)
+	}
+
+	rows, err = r.pool.Query(ctx, `SELECT user_id FROM room_bans WHERE room_id = $1 ORDER BY user_id`, id)
+	if err != nil {
+		return nil, fmt.Errorf("load bans: %w", err)
+	}
+	room.Banned, err = pgx.CollectRows(rows, pgx.RowTo[domain.UserID])
+	if err != nil {
+		return nil, fmt.Errorf("load bans: %w", err)
 	}
 	return room, nil
 }
@@ -104,6 +139,25 @@ func (r *Repository) AddMember(
 		`INSERT INTO room_members (room_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, roomID, u)
 	if err != nil {
 		return fmt.Errorf("add member: %w", fkError(err))
+	}
+	return nil
+}
+
+func (r *Repository) Ban(ctx context.Context, roomID domain.RoomID, u domain.UserID) error {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("ban: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after Commit
+	if _, err := tx.Exec(ctx,
+		`INSERT INTO room_bans (room_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, roomID, u); err != nil {
+		return fmt.Errorf("ban: %w", fkError(err))
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM room_members WHERE room_id = $1 AND user_id = $2`, roomID, u); err != nil {
+		return fmt.Errorf("ban: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("ban: %w", err)
 	}
 	return nil
 }

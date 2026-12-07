@@ -3,8 +3,8 @@ package domain
 import "testing"
 
 const (
-	turuu UserID = 1
-	sanchir   UserID = 2
+	turuu   UserID = 1
+	sanchir UserID = 2
 )
 
 func TestNewRoom(t *testing.T) {
@@ -80,5 +80,39 @@ func TestCanJoin(t *testing.T) {
 	r.InviteCode = "" // a room without a code is never open
 	if err := r.CanJoin(sanchir, ""); err != ErrBadInvite {
 		t.Fatalf("empty code on empty invite: err = %v, want ErrBadInvite", err)
+	}
+}
+
+func TestCanRemove(t *testing.T) {
+	r, _ := NewRoom("general")
+	const third UserID = 3
+	r.Join(turuu)
+	r.Join(sanchir)
+	r.Join(third)
+	r.Admins = []UserID{turuu, third}
+
+	if err := r.CanRemove(turuu, sanchir); err != nil {
+		t.Fatalf("admin removing member: err = %v", err)
+	}
+	if err := r.CanRemove(sanchir, turuu); err != ErrNotAdmin {
+		t.Fatalf("member removing: err = %v, want ErrNotAdmin", err)
+	}
+	if err := r.CanRemove(turuu, third); err != ErrTargetAdmin {
+		t.Fatalf("removing admin: err = %v, want ErrTargetAdmin", err)
+	}
+	if err := r.CanRemove(turuu, turuu); err != ErrTargetAdmin {
+		t.Fatalf("removing self: err = %v, want ErrTargetAdmin", err)
+	}
+}
+
+func TestBannedCannotJoin(t *testing.T) {
+	r, _ := NewRoom("general")
+	r.InviteCode = "secret"
+	r.Banned = []UserID{sanchir}
+	if err := r.CanJoin(sanchir, "secret"); err != ErrBanned {
+		t.Fatalf("err = %v, want ErrBanned", err)
+	}
+	if err := r.CanJoin(turuu, "secret"); err != nil {
+		t.Fatalf("unbanned user: err = %v", err)
 	}
 }

@@ -28,6 +28,8 @@ func New(repo domain.Repository, auth Authenticator) http.Handler {
 	mux.HandleFunc("GET /rooms/{id}", a.getRoom)
 	mux.HandleFunc("PUT /rooms/{id}/members/me", a.join)
 	mux.HandleFunc("DELETE /rooms/{id}/members/me", a.leave)
+	mux.HandleFunc("DELETE /rooms/{id}/members/{user}", a.kick)
+	mux.HandleFunc("PUT /rooms/{id}/bans/{user}", a.ban)
 	mux.HandleFunc("POST /rooms/{id}/messages", a.postMessage)
 	mux.HandleFunc("GET /rooms/{id}/messages", a.listMessages)
 	return requireUser(auth, mux)
@@ -60,6 +62,8 @@ func (a *API) createRoom(w http.ResponseWriter, r *http.Request) {
 		fail(w, err)
 		return
 	}
+	room.Join(userOf(r)) // the creator is the first member and admin
+	room.Admins = []domain.UserID{userOf(r)}
 	if err := a.repo.CreateRoom(r.Context(), room); err != nil {
 		fail(w, err)
 		return
@@ -102,8 +106,9 @@ func (a *API) getRoom(w http.ResponseWriter, r *http.Request) {
 		ID      domain.RoomID   `json:"id"`
 		Name    string          `json:"name"`
 		Members []domain.UserID `json:"members"`
+		Admins  []domain.UserID `json:"admins"`
 		Invite  string          `json:"invite_code"`
-	}{room.ID, room.Name, room.Members, room.InviteCode})
+	}{room.ID, room.Name, room.Members, room.Admins, room.InviteCode})
 }
 
 func (a *API) getUser(w http.ResponseWriter, r *http.Request) {
@@ -162,6 +167,57 @@ func (a *API) leave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// removal is the shared part of kick and ban: only a member admin may remove a non-admin.
+// An unknown target is a 404 here (fail would say 401, which is for the caller's own ID).
+func (a *API) removal(w http.ResponseWriter, r *http.Request, act func(domain.RoomID, domain.UserID) error) {
+	id, ok := roomID(w, r)
+	if !ok {
+		return
+	}
+	target, err := strconv.ParseInt(r.PathValue("user"), 10, 64)
+	if err != nil || target <= 0 {
+		writeError(w, http.StatusBadRequest, "invalid user id")
+		return
+	}
+	room, err := a.repo.Room(r.Context(), id)
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if !room.IsMember(userOf(r)) {
+		fail(w, domain.ErrNotMember)
+		return
+	}
+	if err := room.CanRemove(userOf(r), domain.UserID(target)); err != nil {
+		fail(w, err)
+		return
+	}
+	err = act(id, domain.UserID(target))
+	if errors.Is(err, domain.ErrUserNotFound) {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// kick removes a member, who may rejoin with the invite code. Kicking a non-member is a no-op 204.
+func (a *API) kick(w http.ResponseWriter, r *http.Request) {
+	a.removal(w, r, func(id domain.RoomID, u domain.UserID) error {
+		return a.repo.RemoveMember(r.Context(), id, u)
+	})
+}
+
+// ban removes the user and blocks them from rejoining, even with the code. Idempotent.
+func (a *API) ban(w http.ResponseWriter, r *http.Request) {
+	a.removal(w, r, func(id domain.RoomID, u domain.UserID) error {
+		return a.repo.Ban(r.Context(), id, u)
+	})
 }
 
 func (a *API) postMessage(w http.ResponseWriter, r *http.Request) {
@@ -284,6 +340,9 @@ var statuses = []struct {
 	{domain.ErrEmptyMessage, http.StatusBadRequest},
 	{domain.ErrNotMember, http.StatusForbidden},
 	{domain.ErrBadInvite, http.StatusForbidden},
+	{domain.ErrNotAdmin, http.StatusForbidden},
+	{domain.ErrTargetAdmin, http.StatusForbidden},
+	{domain.ErrBanned, http.StatusForbidden},
 	{domain.ErrRoomNotFound, http.StatusNotFound},
 	{domain.ErrUserNotFound, http.StatusUnauthorized},
 }
